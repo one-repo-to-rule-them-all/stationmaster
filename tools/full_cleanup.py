@@ -5,11 +5,13 @@ full_cleanup.py — single-command pipeline to apply every reorg + rebuild.
 Does in one go:
   1. Reorganize Fitness library into per-program folders     (reorg_fitness)
   2. Reorganize Stand Up Comedy into per-comedian folders    (reorg_standup)
-  3. Clean up empty folders left behind by the reorgs
-  4. Stop ETV, wipe stale PlayoutAnchor + PlayoutItem rows,
+  3. Tuck PDF/JPG/PNG sidecars into per-folder _docs/,
+     promote matching art to poster.jpg, delete junk         (cleanup_docs)
+  4. Clean up empty folders left behind by the reorgs
+  5. Stop ETV, wipe stale PlayoutAnchor + PlayoutItem rows,
      NULL all LastScan timestamps to force a full re-scan
-  5. Start ETV, wait for the scan to stabilize
-  6. Rebuild channels with --auto-shows-min 10 --auto-movies-min 2
+  6. Start ETV, wait for the scan to stabilize
+  7. Rebuild channels with --auto-shows-min 10 --auto-movies-min 2
 
 Idempotent — safe to re-run. Each stage prints clear progress + a final
 summary. Use --dry-run to preview without making any changes.
@@ -140,7 +142,7 @@ def run_subscript(name: str, args: list, dry_run: bool) -> int:
 
 def reorg_fitness(dry_run: bool) -> None:
     """Step 1: bin all fitness files into per-program folders."""
-    banner("STEP 1/6  Reorg fitness library by program")
+    banner("STEP 1/7  Reorg fitness library by program")
     if not Path(FITNESS_PATH).exists():
         warn(f"Fitness path {FITNESS_PATH} not accessible — skipping")
         return
@@ -149,19 +151,42 @@ def reorg_fitness(dry_run: bool) -> None:
 
 def reorg_standup(dry_run: bool) -> None:
     """Step 2: bin all stand-up files into per-comedian folders."""
-    banner("STEP 2/6  Reorg stand-up library by comedian")
+    banner("STEP 2/7  Reorg stand-up library by comedian")
     if not Path(STANDUP_PATH).exists():
         warn(f"Stand-up path {STANDUP_PATH} not accessible — skipping")
         return
     run_subscript("reorg_standup.py", [STANDUP_PATH], dry_run)
 
 
+def cleanup_docs(dry_run: bool) -> None:
+    """Step 3: per-folder docs cleanup + poster promotion across all
+    media roots. Tucks PDFs/extra JPGs into ./_docs/, deletes Thumbs.db
+    et al, renames <name>.jpg -> poster.jpg where it makes sense.
+
+    This MUST run before cleanup_empty_folders, otherwise folders with
+    only docs in them won't be candidates for collapsing (since they're
+    technically non-empty until we move the docs)."""
+    banner("STEP 3/7  Cleanup docs + promote posters")
+    # cleanup_docs.py has its own --apply flag (not --dry-run) so we
+    # construct the args manually rather than via run_subscript's
+    # auto-append.
+    script = TOOLS / "cleanup_docs.py"
+    if not script.exists():
+        warn(f"missing: {script}")
+        return
+    cmd = [PY, str(script), "--delete-junk", "--collapse-doc-only"]
+    if not dry_run:
+        cmd.append("--apply")
+    print(f"  $ {' '.join(cmd)}")
+    subprocess.call(cmd)
+
+
 def cleanup_empty_folders(dry_run: bool) -> None:
-    """Step 3: bottom-up sweep removing folders with zero files inside.
+    """Step 4: bottom-up sweep removing folders with zero files inside.
 
     Only deletes folders that contain ZERO files of any kind — folders
     holding PDFs, posters, or documentation are left untouched."""
-    banner("STEP 3/6  Remove empty post-reorg folders")
+    banner("STEP 4/7  Remove empty post-reorg folders")
     removed = 0
     for root in (FITNESS_PATH, STANDUP_PATH):
         rp = Path(root)
@@ -257,7 +282,7 @@ def wait_etv_api(timeout: int = 300) -> bool:
 def reset_etv_state(dry_run: bool) -> None:
     """Step 4: wipe playout state + NULL all LastScan timestamps so ETV
     will fully rebuild + rescan on next startup."""
-    banner("STEP 4/6  Reset ETV playout + scan state")
+    banner("STEP 5/7  Reset ETV playout + scan state")
     if not Path(ETV_DB_PATH).exists():
         fail(f"DB not found: {ETV_DB_PATH}")
         return
@@ -285,7 +310,7 @@ def restart_and_wait_for_scan(dry_run: bool) -> None:
     _background.png file-lock race that crashes ETV on startup. If ETV
     still fails to come up, tails the log so the error is visible
     instead of silent dots."""
-    banner("STEP 5/6  Restart ETV and wait for scan to settle")
+    banner("STEP 6/7  Restart ETV and wait for scan to settle")
     if dry_run:
         ok("would (re-)apply Defender exclusions and restart ETV")
         return
@@ -362,7 +387,7 @@ def restart_and_wait_for_scan(dry_run: bool) -> None:
 
 def rebuild_channels(dry_run: bool) -> None:
     """Step 6: rebuild every channel collection / schedule / playout."""
-    banner("STEP 6/6  Rebuild channels")
+    banner("STEP 7/7  Rebuild channels")
     cmd = [PY, str(REPO_ROOT / "full_setup.py"),
            "--auto-shows-min", "10",
            "--auto-movies-min", "2"]
@@ -398,6 +423,9 @@ def main() -> int:
                     help="Preview everything without making changes")
     ap.add_argument("--skip-fitness",  action="store_true")
     ap.add_argument("--skip-standup",  action="store_true")
+    ap.add_argument("--skip-docs",     action="store_true",
+                    help="Skip cleanup_docs (poster promotion + sidecar "
+                         "tuck-into-_docs + junk-delete)")
     ap.add_argument("--skip-cleanup",  action="store_true")
     ap.add_argument("--skip-rebuild",  action="store_true",
                     help="Skip the channel rebuild at the end")
@@ -413,6 +441,8 @@ def main() -> int:
         reorg_fitness(args.dry_run)
     if not args.skip_standup:
         reorg_standup(args.dry_run)
+    if not args.skip_docs:
+        cleanup_docs(args.dry_run)
     if not args.skip_cleanup:
         cleanup_empty_folders(args.dry_run)
 

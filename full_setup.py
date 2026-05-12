@@ -968,29 +968,57 @@ def discover_media(conn) -> dict:
     for r in rows:
         add(r["Title"].lower().strip(), r["Id"])
 
-    # OtherVideos → group by library path category
+    # OtherVideos → group by title AND by each path segment so sub-channels
+    # (e.g. "Asylum V1") can be selected by folder when the filename itself
+    # is generic (e.g. "Speed and Agility.mp4" inside an "Insanity Asylum V1"
+    # folder). Without the path-segment buckets, the pattern matcher only
+    # sees the filename-derived title and can't tell V1 files from anything
+    # else.
+    #
+    # ETV stores per-kind FKs: MediaVersion.OtherVideoId links the version
+    # to the OtherVideo. MediaFile.Path is the on-disk path.
     rows = qall(conn, """
-        SELECT DISTINCT mi.Id, lp.Path, ovm.Title
+        SELECT DISTINCT mi.Id, lp.Path AS LibPath,
+                        mf.Path AS FilePath, ovm.Title
         FROM   MediaItem mi
         JOIN   OtherVideo         ov  ON ov.Id = mi.Id
         LEFT  JOIN OtherVideoMetadata ovm ON ovm.OtherVideoId = mi.Id
         JOIN   LibraryPath        lp  ON lp.Id = mi.LibraryPathId
+        LEFT  JOIN MediaVersion   mv  ON mv.OtherVideoId = ov.Id
+        LEFT  JOIN MediaFile      mf  ON mf.MediaVersionId = mv.Id
     """)
     for r in rows:
-        raw_path = (r["Path"] or "").replace("\\", "/").lower()
-        title    = (r["Title"] or "untitled").lower().strip()
-        # ALWAYS bucket by title — this is what lets sub-channels (e.g.
-        # "Asylum V1", "Asylum V2", "TMax 24 Alpha") match specific fitness
-        # programs by their filename rather than the umbrella Fitness bucket.
+        lib_path  = (r["LibPath"] or "").replace("\\", "/").lower()
+        file_path = (r["FilePath"] or "").replace("\\", "/").lower()
+        title     = (r["Title"] or "untitled").lower().strip()
+        # ALWAYS bucket by title — this is what lets sub-channels match
+        # specific fitness programs by their filename when the filename
+        # itself carries the program name.
         if title and title != "untitled":
             add(title, r["Id"])
+        # Bucket by every path segment of the file's parent folder hierarchy
+        # (below the library root). This catches files whose filenames are
+        # generic but live in a program-named folder.
+        if file_path:
+            try:
+                # Trim off the library root so we only key on segments below it.
+                tail = file_path
+                if lib_path and file_path.startswith(lib_path):
+                    tail = file_path[len(lib_path):]
+                segments = [s for s in tail.split("/") if s]
+                # Drop the actual filename (last segment).
+                for seg in segments[:-1]:
+                    add(seg.strip(), r["Id"])
+            except Exception:
+                pass
         # Plus a category bucket so the catch-all Fitness / Stand Up
         # channels keep working. Same media item ends up in BOTH groups —
         # assign_channels dedupes per-channel so this is safe.
-        if "fitness" in raw_path:
+        if "fitness" in lib_path or "fitness" in file_path:
             add("fitness", r["Id"])
-        elif ("stand up" in raw_path or "standup" in raw_path
-              or "comedy" in raw_path):
+        elif ("stand up" in lib_path or "standup" in lib_path
+              or "comedy" in lib_path or "stand up" in file_path
+              or "standup" in file_path):
             add("stand up", r["Id"])
 
     return groups
@@ -1352,19 +1380,122 @@ def jf_call(method: str, path: str, token: str, **kwargs):
     return None
 
 
+def _is_etv_tuner(entry: dict) -> bool:
+    """True if a TunerHost dict points at an ErsatzTV M3U endpoint -- by
+    URL-tail match, host-agnostic. Catches LAN IP changes, localhost vs
+    LAN-IP variants, and entries stored under either Url or Path."""
+    for key in ("Url", "Path"):
+        val = (entry.get(key) or "").lower()
+        if "/iptv/channels.m3u" in val:
+            return True
+    return False
+
+
+def _is_etv_guide(entry: dict) -> bool:
+    """Same idea for XMLTV listing providers."""
+    for key in ("Url", "Path"):
+        val = (entry.get(key) or "").lower()
+        if "/iptv/xmltv.xml" in val:
+            return True
+    return False
+
+
+def _prune_duplicates(items: list, matcher, kind_label: str,
+                      delete_url_path: str, token: str) -> dict:
+    """If multiple entries match the ETV signature, keep the first one
+    and DELETE the rest. Returns the survivor dict, or None if no match."""
+    matches = [e for e in items if matcher(e)]
+    if not matches:
+        return None
+    survivor = matches[0]
+    extras = matches[1:]
+    if not extras:
+        return survivor
+    print(f"  ! found {len(matches)} {kind_label} entries pointing at ETV "
+          f"-- pruning {len(extras)} duplicate(s)")
+    for e in extras:
+        eid = e.get("Id") or e.get("id")
+        if not eid:
+            print(f"    ! cannot delete: no Id field on entry")
+            continue
+        if DRY_RUN:
+            print(f"    DRY-RUN would DELETE {kind_label} id={eid}")
+            continue
+        # JF 10.11 takes id as a query param; older builds used path segment.
+        # Try modern first, fall back on 404.
+        deleted = False
+        last_code = None
+        for url, params in (
+            (delete_url_path,             {"id": eid}),
+            (f"{delete_url_path}/{eid}",  None),
+        ):
+            try:
+                r = requests.delete(
+                    f"{JELLYFIN_HOST}{url}",
+                    headers=jf_auth_header(token),
+                    params=params,
+                    timeout=15,
+                )
+                last_code = r.status_code
+                if r.status_code in (200, 204):
+                    print(f"    + deleted {kind_label} id={eid}")
+                    deleted = True
+                    break
+                if r.status_code != 404:
+                    print(f"    ! delete {kind_label} id={eid} returned "
+                          f"{r.status_code}: {r.text[:120]}")
+                    break
+            except Exception as ex:
+                print(f"    ! delete {kind_label} id={eid} failed: {ex}")
+                break
+        if not deleted and last_code == 404:
+            print(f"    ! delete {kind_label} id={eid} 404 on both URL shapes")
+    return survivor
+
+
+def _get_live_tv_config(token: str) -> dict:
+    """Source of truth for configured Tuners + ListingProviders in JF 10.11+.
+
+    `GET /LiveTv/Info` USED to include these fields in 10.10 but no longer
+    does in 10.11.8 -- it returns runtime service info only. The actual
+    configured entries live in /System/Configuration/livetv (the
+    LiveTvOptions config blob)."""
+    try:
+        r = requests.get(
+            f"{JELLYFIN_HOST}/System/Configuration/livetv",
+            headers=jf_auth_header(token),
+            timeout=15,
+        )
+        if r.status_code == 200:
+            return r.json() or {}
+    except Exception as e:
+        print(f"  ! Could not read /System/Configuration/livetv: {e}")
+    return {}
+
+
 def configure_jellyfin(username: str, password: str) -> None:
     print("\n── Jellyfin Live TV setup ──")
     token = jf_authenticate(username, password)
     if not token:
         return
 
-    info = jf_call("GET", "/LiveTv/Info", token) or {}
-    tuner_exists = any(
-        ERSATZTV_LAN in t.get("Url", "")
-        for t in info.get("TunerHosts", [])
+    # Use /System/Configuration/livetv (JF 10.11+) -- /LiveTv/Info no longer
+    # surfaces the configured TunerHosts / ListingProviders here.
+    cfg = _get_live_tv_config(token)
+    tuners = cfg.get("TunerHosts", []) or []
+    providers = cfg.get("ListingProviders", []) or []
+
+    # --- Tuner: prune dups, then add if missing ---------------------------
+    tuner_survivor = _prune_duplicates(
+        tuners,
+        _is_etv_tuner,
+        "M3U tuner",
+        "/LiveTv/TunerHosts",
+        token,
     )
-    if tuner_exists:
-        print("  ✓ M3U tuner already present")
+    if tuner_survivor is not None:
+        existing_url = tuner_survivor.get("Url") or tuner_survivor.get("Path") or "?"
+        print(f"  ✓ M3U tuner already present: {existing_url}")
     elif not DRY_RUN:
         r = jf_call("POST", "/LiveTv/TunerHosts", token, json={
             "Type": "m3u",
@@ -1377,12 +1508,17 @@ def configure_jellyfin(username: str, password: str) -> None:
         else:
             print(f"  ✗ M3U tuner add failed")
 
-    guide_exists = any(
-        ERSATZTV_LAN in p.get("Url", "")
-        for p in info.get("ListingProviders", [])
+    # --- Guide: prune dups, then add if missing ---------------------------
+    guide_survivor = _prune_duplicates(
+        providers,
+        _is_etv_guide,
+        "XMLTV guide",
+        "/LiveTv/ListingProviders",
+        token,
     )
-    if guide_exists:
-        print("  ✓ XMLTV guide already present")
+    if guide_survivor is not None:
+        existing_url = guide_survivor.get("Url") or guide_survivor.get("Path") or "?"
+        print(f"  ✓ XMLTV guide already present: {existing_url}")
     elif not DRY_RUN:
         xmltv_local = XMLTV_URL.replace(ERSATZTV_LAN, ETV_HOST)
         try:
@@ -1398,26 +1534,107 @@ def configure_jellyfin(username: str, password: str) -> None:
             print(f"  ✗ Cannot reach XMLTV endpoint: {e}")
             return
 
-        r = requests.post(
-            f"{JELLYFIN_HOST}/LiveTv/ListingProviders",
-            json={
-                "Type": "xmltv",
-                "Url": XMLTV_URL,
-                "Path": "",
-                "EnableAllTuners": True,
-                "EnabledTuners": [],
-                "ChannelMappings": [],
-            },
-            headers={**jf_auth_header(token), "Content-Type": "application/json"},
-            timeout=20,
-        )
+        # JF 10.10+ requires validateLogin / validateListings query params and
+        # uses Path (not Url) for the XMLTV source. Try modern shape first,
+        # fall back to legacy shape on 404 (older JF builds).
+        body_modern = {
+            "Type": "xmltv",
+            "Path": XMLTV_URL,
+            "EnableAllTuners": True,
+            "EnabledTuners": [],
+            "ChannelMappings": [],
+            "NewsCategories": [],
+            "SportsCategories": [],
+            "KidsCategories": [],
+            "MovieCategories": [],
+            "EnableNewProgramIds": False,
+        }
+        body_legacy = {
+            "Type": "xmltv",
+            "Url": XMLTV_URL,
+            "Path": "",
+            "EnableAllTuners": True,
+            "EnabledTuners": [],
+            "ChannelMappings": [],
+        }
+
+        def _post_listings(body, qs=""):
+            return requests.post(
+                f"{JELLYFIN_HOST}/LiveTv/ListingProviders{qs}",
+                json=body,
+                headers={**jf_auth_header(token),
+                         "Content-Type": "application/json"},
+                timeout=20,
+            )
+
+        r = _post_listings(body_modern,
+                           "?validateLogin=false&validateListings=false&pw=")
+        if r.status_code == 404:
+            # Older Jellyfin route — same endpoint, no query params.
+            r = _post_listings(body_legacy)
         if r.status_code in (200, 201, 204):
             print(f"  ✓ XMLTV guide added: {XMLTV_URL}")
         elif r.status_code == 500:
-            print(f"  ✓ XMLTV guide added (Jellyfin 10.10 returns 500 but saves)")
+            print(f"  ✓ XMLTV guide added (Jellyfin returns 500 but saves)")
             print(f"    Verify: Dashboard -> Live TV -> Guide Data Providers")
         else:
             print(f"  ✗ XMLTV guide failed ({r.status_code}): {r.text[:200]}")
+            print(f"    Manual add: Dashboard -> Live TV -> Guide Data ->")
+            print(f"      + XMLTV  URL: {XMLTV_URL}")
+
+    # --- Force JF to refresh channels + guide so cached EPG-to-channel
+    # mappings get rebuilt. Required whenever channel numbers change
+    # (e.g. after sequential renumbering) -- otherwise JF shows ch N's
+    # row label with ch (N-1)'s programs due to stale internal indexes.
+    _trigger_jf_refresh(token)
+
+
+def _trigger_jf_refresh(token: str) -> None:
+    """Kick the Refresh Channels + Refresh Guide scheduled tasks so JF
+    re-imports the M3U and re-pulls XMLTV with the current channel
+    numbering. Tolerates the task list shape changing between JF builds
+    by matching on Name keywords."""
+    print("\n  -- Forcing JF Live TV refresh --")
+    try:
+        r = requests.get(
+            f"{JELLYFIN_HOST}/ScheduledTasks",
+            headers=jf_auth_header(token),
+            timeout=15,
+        )
+        tasks = r.json() if r.status_code == 200 else []
+    except Exception as e:
+        print(f"    ! could not list scheduled tasks: {e}")
+        return
+
+    # Match by name regex so we survive JF rewording the task labels.
+    name_patterns = [
+        ("channels",     r"refresh.*channel|tuner.*refresh"),
+        ("guide",        r"refresh.*guide|guide.*refresh"),
+    ]
+    import re
+    for label, pattern in name_patterns:
+        match = next(
+            (t for t in tasks
+             if re.search(pattern, t.get("Name", ""), re.IGNORECASE)),
+            None,
+        )
+        if not match:
+            print(f"    ! no '{label}' task found in /ScheduledTasks")
+            continue
+        task_id = match.get("Id")
+        task_name = match.get("Name")
+        try:
+            rr = requests.post(
+                f"{JELLYFIN_HOST}/ScheduledTasks/Running/{task_id}",
+                headers=jf_auth_header(token),
+                timeout=15,
+            )
+            if rr.status_code in (200, 204):
+                print(f"    + triggered: {task_name}")
+            else:
+                print(f"    ! trigger {task_name} returned {rr.status_code}")
+        except Exception as e:
+            print(f"    ! trigger {task_name} failed: {e}")
 
 
 # ─── Channel-building orchestration (callable from bootstrap.py) ─────────────
@@ -1483,8 +1700,67 @@ def build_channels(dry_run: bool = False, auto_shows_min: int = 0,
             print(f"  Error setting up channel '{name}': {exc}")
             fail_count += 1
 
+    # --- Renumber channels sequentially so JF guide rows align cleanly ---
+    # Gaps in channel numbers (e.g. 1,2,3,5,6,8,...) confuse Jellyfin's
+    # EPG-to-channel mapping in 10.10+ and produce off-by-one symptoms
+    # (channel N's row shows channel N-1's programs). We renumber every
+    # channel 1..N in current Number order, preserving relative ordering
+    # but eliminating gaps.
+    if not DRY_RUN:
+        renumber_channels_sequential(conn)
+
     conn.close()
     return ok_count, fail_count
+
+
+def renumber_channels_sequential(conn) -> int:
+    """Rewrite Channel.Number to 1..N in current Number-asc order so the
+    M3U + XMLTV output has no gaps. Channel.Id stays untouched, so all
+    Playout/Collection/Schedule FKs remain valid -- only the user-visible
+    channel number changes.
+
+    Returns the count of channels whose number was changed."""
+    rows = conn.execute(
+        "SELECT Id, Number, Name FROM Channel ORDER BY Number ASC, Id ASC"
+    ).fetchall()
+    if not rows:
+        return 0
+
+    # Two-phase update to avoid UNIQUE constraint collisions (Number is
+    # often indexed unique). First park every row at a temporary high
+    # number space, then rewrite to its final sequential value.
+    TEMP_OFFSET = 100000
+    conn.execute("BEGIN")
+    try:
+        for (ch_id, _old, _name) in rows:
+            conn.execute(
+                "UPDATE Channel SET Number = Number + ? WHERE Id = ?",
+                (TEMP_OFFSET, ch_id),
+            )
+        changes = 0
+        report = []
+        for i, (ch_id, old_num, name) in enumerate(rows, start=1):
+            conn.execute(
+                "UPDATE Channel SET Number = ? WHERE Id = ?", (i, ch_id),
+            )
+            if old_num != i:
+                changes += 1
+                report.append((old_num, i, name))
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+    if changes:
+        print(f"\n-- Renumbered {changes} channel(s) for sequential ordering --")
+        # Show first 10 changes so it's auditable but doesn't flood
+        for old, new, name in report[:10]:
+            print(f"  #{old:>3} -> #{new:<3}  {name}")
+        if len(report) > 10:
+            print(f"  ... and {len(report) - 10} more")
+    else:
+        print("\n-- Channels already sequential (1..N), no renumbering needed --")
+    return changes
 
 
 # ─── Main ────────────────────────────────────────────────────────────────────
@@ -1572,14 +1848,28 @@ def main():
         else:
             print("  Re-run with --jellyfin-only once ErsatzTV is healthy.")
 
+    # Real channel total from the DB (everything ETV will publish), not just
+    # the count this run touched. Without this, runs that don't pass
+    # --auto-shows-min / --auto-movies-min look like they only built 18
+    # channels even though 100+ remain configured from prior runs.
+    total_in_db = "?"
+    try:
+        with sqlite3.connect(ETV_DB_PATH) as _conn:
+            total_in_db = _conn.execute(
+                "SELECT COUNT(*) FROM Channel"
+            ).fetchone()[0]
+    except Exception:
+        pass
+
     print("\n" + "-"*55)
     if DRY_RUN:
         print("  Dry run complete -- no changes made.")
     else:
         print("  Channel build complete.")
-        print(f"  Channels OK     : {ok_count}")
+        print(f"  Channels touched this run : {ok_count}")
         if fail_count:
-            print(f"  Channels failed : {fail_count}")
+            print(f"  Channels failed           : {fail_count}")
+        print(f"  Channels total in ETV     : {total_in_db}")
     print()
     print(f"  M3U  : {M3U_URL}")
     print(f"  XMLTV: {XMLTV_URL}")

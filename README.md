@@ -1,10 +1,25 @@
 # stationmaster
 
-> End-to-end automation: WD MyCloud (or any SMB NAS) → Jellyfin → ErsatzTV → 8 live IP channels in Jellyfin's Live TV. One Windows machine, one command, ~25 minutes wall-clock.
+> End-to-end automation: WD MyCloud (or any SMB NAS) → Jellyfin → ErsatzTV → 100+ live IP channels in Jellyfin's Live TV. One Windows machine, one command, ~25 minutes wall-clock.
+
+## Tested versions
+
+This stack is validated end-to-end on the **exact** versions below. Newer versions of either side may work but have not been verified — Jellyfin in particular has shifted its Live TV API path in minor releases (10.10 → 10.11 moved configured-tuner reads off `/LiveTv/Info`), so pin to these unless you have a reason not to.
+
+| Component | Version | Where to get it |
+|---|---|---|
+| Jellyfin Server | **10.11.8** (Windows installer) | <https://jellyfin.org/downloads/server> — pick "Stable, x64, Windows Installer" |
+| ErsatzTV | **v26.5.1 (legacy)** for `win-x64` | <https://github.com/ErsatzTV/legacy/releases> — download `ErsatzTV-v26.5.1-win-x64.zip` and extract to `%USERPROFILE%\ersatztv\` |
+| Python | **3.10+** (tested 3.11, 3.13) | <https://www.python.org/downloads/windows/> |
+| Windows | **10 or 11**, x64 | bootstrap uses `net use`, `winget`, `taskkill`, `Set-NetConnectionProfile`, `Add-MpPreference` |
+
+`bootstrap.py` will download ErsatzTV automatically from `ErsatzTV/legacy` releases if it isn't installed. Jellyfin is installed via `winget` (auto-finds the right MSI). You don't need to download either manually if you run the orchestrator — but the version pins above are what we tested against.
+
+> **Why ErsatzTV "legacy"?** The legacy branch produces a native Windows build with a stable SQLite schema this repo's tools target. The new `ErsatzTV/ErsatzTV` mainline branch has diverged significantly (different DB schema, new playout types) and is not supported here.
 
 ## What this is
 
-A 12-phase orchestrator (`bootstrap.py`) that turns a fresh Windows box into a fully configured media server with Live TV channels streaming from your NAS. Plus a channel-builder (`full_setup.py`) that you can re-run any time to refresh your channel lineup against the current state of your library.
+A 12-phase orchestrator (`bootstrap.py`) that turns a fresh Windows box into a fully configured media server with Live TV channels streaming from your NAS. Plus a channel-builder (`full_setup.py`) that you can re-run any time to refresh your channel lineup against the current state of your library, and a pipeline orchestrator (`tools/full_cleanup.py`) that runs the whole reorg-and-rebuild cycle in one command.
 
 Built and tested end-to-end on Windows 11, against a WD MyCloud over SMB, with a 3,500-item library. The original upstream `full_setup.py` had a critical bug that made it produce channels nothing could actually play — see **What changed vs. the original repo** below.
 
@@ -12,17 +27,30 @@ Built and tested end-to-end on Windows 11, against a WD MyCloud over SMB, with a
 
 ```
 stationmaster/
-├── bootstrap.py          # 12-phase end-to-end orchestrator (Windows-only)
-├── full_setup.py         # ErsatzTV channel builder, runnable standalone
-├── tools/                # diagnostics + library-reorg helpers (see tools/README.md)
-│   ├── audit_movies.py
+├── bootstrap.py                      # 12-phase end-to-end orchestrator (Windows-only)
+├── full_setup.py                     # ErsatzTV channel builder, runnable standalone
+├── tools/
+│   ├── full_cleanup.py               # 7-step pipeline: reorg + cleanup + rebuild
+│   ├── verify_schedule.py            # guide-vs-playout drift diagnostic
+│   ├── list_channel_contents.py
+│   ├── list_fitness_paths.py
 │   ├── diagnose_show.py
-│   ├── rescan_libraries.py
+│   ├── audit_movies.py
+│   ├── find_etv_duplicates.py        # orphan + duplicate MediaItem cleanup
+│   ├── fix_playout_crash.py          # recover from UNIQUE constraint crash loops
 │   ├── reorg_into_seasons.py
 │   ├── reorg_movies.py
-│   └── verify_schedule.py
+│   ├── reorg_fitness.py
+│   ├── reorg_standup.py
+│   ├── cleanup_standup_folders.py
+│   ├── cleanup_docs.py               # docs/posters/junk per-folder cleanup
+│   ├── rescan_libraries.py
+│   ├── delete_channels.py
+│   ├── create_media_user.py
+│   ├── jf_cleanup_dups.py            # prune duplicate JF tuners/providers
+│   └── install_nas_remount_task.ps1
 ├── docs/
-│   └── discovered.txt    # snapshot of `python full_setup.py --discover`
+│   └── discovered.txt                # snapshot of `python full_setup.py --discover`
 ├── .env.example
 ├── requirements.txt
 ├── README.md   STEPS.md   CHANGELOG.md
@@ -81,7 +109,7 @@ The repo ships with a set of helpers in `tools/` for diagnosing problems, reorga
 
 | Script | Purpose |
 |---|---|
-| `tools/full_cleanup.py` | Single command — reorg fitness + standup, clean empty folders, wipe playouts, restart ETV, wait for scan, rebuild channels. `--skip-*` flags to resume from any stage. |
+| `tools/full_cleanup.py` | Single command — 7-step pipeline: reorg fitness + standup, cleanup docs (poster promotion + junk delete + doc-only folder collapse), clean empty folders, reset ETV playout state, restart ETV, wait for scan, rebuild channels. `--skip-*` flags to resume from any stage. |
 
 **Diagnostics**
 
@@ -92,6 +120,7 @@ The repo ships with a set of helpers in `tools/` for diagnosing problems, reorga
 | `tools/list_fitness_paths.py` | Every fitness file's title + on-disk path, optionally grouped by folder |
 | `tools/diagnose_show.py` | Why did ETV scan show X and then drop it? Tails the log + walks the folder |
 | `tools/audit_movies.py` | Survey the Movies library — flat / folder-pair / nested classification |
+| `tools/find_etv_duplicates.py` | Find duplicate MediaItems + orphan MediaFile rows (paths that no longer exist on disk). `--delete-orphans --apply` cleans them up. |
 
 **Library reorganization** (all dry-run by default)
 
@@ -102,6 +131,7 @@ The repo ships with a set of helpers in `tools/` for diagnosing problems, reorga
 | `tools/reorg_fitness.py` | Fitness library -> per-program folders (Asylum, T25, P90X, ...) |
 | `tools/reorg_standup.py` | Stand-up library -> per-comedian folders |
 | `tools/cleanup_standup_folders.py` | Fix the standup reorg's wrong-comedian buckets |
+| `tools/cleanup_docs.py` | Per-folder docs cleanup: tuck PDFs/JPGs into `_docs/`, promote `<foldername>.jpg` / `Cover.jpg` / `<videostem>.jpg` to `poster.jpg`, delete junk (Thumbs.db / .DS_Store / desktop.ini). Reads media roots straight from ETV's `LibraryPath` table so it stays in sync with whatever ETV is scanning. `--collapse-doc-only` merges 100%-non-video sibling folders into the parent's `_docs/`. |
 
 **Operations**
 
@@ -111,6 +141,8 @@ The repo ships with a set of helpers in `tools/` for diagnosing problems, reorga
 | `tools/delete_channels.py` | Remove stale channels (and their playouts) by number |
 | `tools/create_media_user.py` | Provision a Jellyfin view-only "media" account |
 | `tools/install_nas_remount_task.ps1` | Install a Windows scheduled task that auto-remounts the NAS at logon (fixes Z: missing after reboot) |
+| `tools/jf_cleanup_dups.py` | Prune duplicate ETV tuners + XMLTV listing providers from Jellyfin. Necessary on JF 10.11+ where the configured-tuner list moved to `/System/Configuration/livetv` and older versions of `full_setup.py` couldn't dedup correctly. |
+| `tools/fix_playout_crash.py` | Recover ETV from a `ScheduleItemsEnumeratorState UNIQUE constraint` crash loop after an orphan cleanup. Deletes Playouts pointing at empty Collections, clears stale enumerator state, restarts ETV cleanly. |
 
 Each script is self-contained, supports `--help`, and is safe to dry-run.
 
@@ -151,6 +183,62 @@ python full_setup.py --auto-shows-min 10 --auto-movies-min 2
 
 Channel numbers: 1–9 manual category channels, 10–99 per-show, 100+ per-franchise. Same flags can be set via `AUTO_SHOWS_MIN` / `AUTO_MOVIES_MIN` env vars (honored by `bootstrap.py` Phase 10).
 
+## How the schedule and EPG actually work
+
+When something goes wrong with Live TV, the failure is almost always in the chain between three things: what ErsatzTV streams, what shows up in Jellyfin's channel list, and what the guide displays. The three are linked but generated from different tables, and getting any of the links wrong produces "channel plays X, guide says Y" mismatches.
+
+### Data flow inside ErsatzTV
+
+For each channel, four DB tables compose into a stream:
+
+```
+Channel #N "Animaniacs"
+   └── ProgramSchedule  (defines play order: in-order OR shuffle)
+         └── Collection "Animaniacs Collection"
+               └── CollectionItems → MediaItems (the 99 Animaniacs episodes)
+                                     ↑
+                                     scoped by patterns in CHANNEL_DEFS
+                                     or by auto-show / auto-franchise rules
+   └── Playout (computed timeline: program X plays 9:00pm–9:30pm, etc.)
+         └── PlayoutItems (one row per scheduled program slot)
+```
+
+`full_setup.py` writes the first three (Channel, ProgramSchedule, Collection + items). ETV's background service computes the `Playout` — a concrete sequence of `(start_time, end_time, media_item_id)` rows — by walking the Collection in the order the Schedule says.
+
+- **TV shows (`ORDER_IN_ORDER`)**: walks episodes by `(Season, Episode)` ascending. Animaniacs starts at S1E1, plays through to series end, then loops. No randomization, no cross-pollination from other shows.
+- **Generic / catch-all channels (`ORDER_SHUFFLE` — Comedy, Drama, All My Media)**: random pick from the Collection. By design — they're meant to be lucky-dip channels.
+
+### How that data reaches Jellyfin
+
+ETV exposes two HTTP endpoints that Jellyfin reads from:
+
+| Endpoint | Drives | Contents |
+|---|---|---|
+| `/iptv/channels.m3u` | JF's channel list | One `#EXTINF` line per channel with `tvg-id`, `tvg-chno`, `tvg-name` + a stream URL |
+| `/iptv/xmltv.xml` | JF's EPG | One `<channel id="...">` per channel + many `<programme channel="<id>" start="..." stop="...">` entries |
+
+The wire that ties them together is the **channel id**. ETV emits the same string for both — typically `C<channel-number>.<channel-id>.ersatztv.org`. Jellyfin imports the M3U, sees each `tvg-id`, and when it parses XMLTV it groups every `<programme>` under the matching `<channel id>`. As long as those two strings match, the guide is correct.
+
+### Where the "channel plays X, guide shows Y" bug comes from
+
+We hit this during development. Root causes, in rough order of likelihood:
+
+1. **Duplicate tuners in Jellyfin.** If JF has two M3U tuners pointing at the same ETV instance (easy to accumulate across re-runs because JF 10.11 moved configured-tuner reads off `/LiveTv/Info`), JF imports each one's channel set separately and gets confused about which entry "owns" the guide programmes. `tools/jf_cleanup_dups.py` handles this; `full_setup.py` now auto-prunes on each run.
+2. **Channel numbers with gaps.** When the M3U has channels at 1, 2, 3, 5, 6, 8 (gaps at 4, 7) and the XMLTV has the same gaps, JF's *internal* channel-row index can desync from the channel number, producing off-by-one symptoms (channel N's row label, channel N-1's programmes). `full_setup.py` now renumbers all channels sequentially as a final step.
+3. **Stale JF channel cache from previous tuners.** JF doesn't fully purge old channel rows when you delete a tuner — they linger and can collide with new tuner imports. The fix is a full `tools/factory_reset.py` cycle, which deletes JF Live TV state via API before re-adding.
+4. **JF never refreshed the guide.** Adding a listing provider doesn't auto-refresh — the "Refresh Guide" scheduled task has to run. `full_setup.py` now triggers both `Refresh Channels` and `Refresh Guide` after wiring the tuner.
+
+### What you should expect after a clean rebuild
+
+After `factory_reset.py` finishes (or after `full_setup.py` on a clean state):
+
+- **Channels in JF**: exactly the number ETV built, in sequential order, each row labeled correctly.
+- **Guide programmes**: a few thousand entries (ETV emits ~2 weeks ahead, ~5–10 programmes per channel per day). Beyond 2 weeks the guide shows blank — that's not a bug, ETV just doesn't pre-compute further. The "Refresh Guide" task pulls fresh data as time advances.
+- **TV show channels**: episodes in `(Season, Episode)` order, no foreign content mixed in.
+- **Generic channels**: shuffled selection from the genre Collection. Programmes change every time the guide refreshes.
+
+If the guide ever shows wrong programmes for a channel again, the first diagnostic is to compare `tvg-id` in the M3U against `<channel id>` in the XMLTV for that channel — if they don't match, it's an ETV emission bug; if they do match, it's a JF cache problem and a `factory_reset.py` is the cure.
+
 ## What changed vs. the original repo
 
 The upstream `full_setup.py` had real bugs. The most important:
@@ -165,24 +253,49 @@ And `bootstrap.py` is entirely new — the upstream only handled the channel-bui
 
 ## Prerequisites
 
+See **[Tested versions](#tested-versions)** above for exact version pins. Beyond those:
+
 | Requirement | Notes |
 |---|---|
-| Windows 10/11 | bootstrap uses `net use`, `winget`, `taskkill`, `Set-NetConnectionProfile`, `Add-MpPreference` |
-| Python 3.10+ | type hint syntax |
-| Administrator | required for service install, persistent drive mapping, firewall rules, Defender exclusions |
-| `winget` | comes with App Installer on recent Win10/11 — fallback is manual MSI |
-| LAN access to NAS | SMB reachable |
+| Administrator PowerShell | required for service install, persistent drive mapping, firewall rules, Defender exclusions |
+| `winget` | comes with App Installer on recent Win10/11 — fallback is manual MSI install of Jellyfin |
+| LAN access to NAS | SMB reachable on port 445 from this Windows box |
+| ~5 GB free disk | Jellyfin metadata + ErsatzTV cache (transcoded frames, generated logos) |
 
 ## Quick start
 
-See **[STEPS.md](./STEPS.md)** for the exact commands in order. Short version:
+See **[STEPS.md](./STEPS.md)** for the exact commands in order. Short version (fresh install):
 
 ```powershell
+# 1. Clone & install Python deps
 pip install -r requirements.txt
 copy .env.example .env
 notepad .env                 # set JELLYFIN_ADMIN_USER, NAS_UNC_PATH, NAS_*_DIR
-python bootstrap.py          # in an elevated PowerShell
+
+# 2. Full Windows bootstrap (Jellyfin + ETV install, NAS mount, libraries,
+#    Defender exclusions, firewall rules, channel build). Elevated PowerShell.
+python bootstrap.py
+
+# 3. (Optional) clean up media folders and rebuild against the cleaned tree
+python tools\full_cleanup.py        # dry-run preview
+python tools\full_cleanup.py --apply
 ```
+
+### Day-2 / ongoing operations
+
+The fresh install is a one-time event. After that, the loop is:
+
+```powershell
+# Reorg media, clean docs, restart ETV, rebuild channels, re-register JF tuner
+# + guide (idempotent — safe to run repeatedly).
+python tools\full_cleanup.py --apply
+
+# Or just rebuild channels (no reorg) — useful after dropping new media in
+python full_setup.py --auto-shows-min 10 --auto-movies-min 2 `
+    --jellyfin-user <user> --jellyfin-password <pw>
+```
+
+`full_cleanup.py` is the one command to run after a content drop or any structural change. It is a 7-step pipeline: reorg fitness → reorg standup → cleanup docs (poster promotion + sidecar tucking + junk delete) → cleanup empty folders → reset ETV playout state → restart ETV + wait for scan → rebuild channels.
 
 ## Config reference
 
@@ -348,17 +461,52 @@ For a durable fix you can add a logon scheduled task that runs `net use` — let
 
 ### Jellyfin XMLTV guide returns 404 from the script
 
-**Symptom:** Phase 12 says `✗ XMLTV guide failed (404): Error processing request.` but everything else worked.
+**Symptom:** Phase 12 says `✗ XMLTV guide failed (404): Error processing request.`
 
-**Cause:** Known Jellyfin 10.10.x routing quirk on `/LiveTv/ListingProviders` POST. The XMLTV endpoint at ErsatzTV is fine; Jellyfin's controller just can't accept the payload format programmatically.
+**Cause:** Jellyfin 10.10+ moved the listing-provider POST schema. The `Url` field used in older builds was replaced by `Path`, and the endpoint requires `?validateLogin=false&validateListings=false&pw=` query params.
 
-**Fix:** Add the XMLTV provider manually in Jellyfin:
+**Fix:** Already in this repo — `configure_jellyfin()` posts the modern body shape first and falls back to the legacy shape on 404. If you're still seeing it, either pin Jellyfin to 10.10.x / 10.11.8 (the versions we've validated) or add the provider manually:
+
 1. `Jellyfin → Dashboard → Live TV → TV Guide Data Providers → + → XMLTV`
 2. **File or URL:** `http://<your-lan-ip>:8409/iptv/xmltv.xml`
 3. Check **Enable for all tuner devices**
 4. **Save**, then click **Refresh Guide** on the same page
 
-Within 60s the guide populates with real program names.
+### Jellyfin shows duplicate M3U tuners or XMLTV providers
+
+**Symptom:** Dashboard → Live TV shows 2+ M3U tuners and/or 2+ XMLTV providers pointing at the same ErsatzTV instance (sometimes one with a stale LAN IP).
+
+**Cause:** Jellyfin 10.11 moved the configured-tuner list off `/LiveTv/Info` to `/System/Configuration/livetv`. Older versions of `full_setup.py` queried the wrong endpoint, saw zero entries, and happily appended duplicates each run.
+
+**Fix:** Already in this repo — `configure_jellyfin()` now queries `/System/Configuration/livetv` and prunes duplicates whose URL contains `/iptv/channels.m3u` or `/iptv/xmltv.xml`. To clean up the duplicates you already have:
+
+```powershell
+# Dry-run first
+python tools\jf_cleanup_dups.py --user <admin> --password <pw> --prefer-host 192.168.x.x
+
+# Apply
+python tools\jf_cleanup_dups.py --apply --user <admin> --password <pw> --prefer-host 192.168.x.x
+```
+
+`--prefer-host` keeps the tuner pointing at the given LAN IP (instead of the default "keep first match" behavior) when you've had IP rotations.
+
+### ErsatzTV stuck in a UNIQUE constraint crash loop
+
+**Symptom:** ErsatzTV's log spits hundreds of lines:
+```
+SqliteException (0x80004005): SQLite Error 19:
+'UNIQUE constraint failed: ScheduleItemsEnumeratorState.PlayoutAnchorPlayoutId'
+```
+
+**Cause:** An orphan cleanup (`find_etv_duplicates.py --delete-orphans --apply`) removed MediaItems referenced by Playouts but left the `ScheduleItemsEnumeratorState` / `PlayoutAnchor` / `PlayoutItem` rows behind. On next start, ETV's background rebuild tries to INSERT a fresh enumerator-state row for each Playout and trips the PK uniqueness check.
+
+**Fix:**
+```powershell
+python tools\fix_playout_crash.py             # dry-run
+python tools\fix_playout_crash.py --apply --restart
+```
+
+That deletes Playouts pointing at empty Collections, clears stale enumerator state for the survivors, sets `LibraryPath.LastScan = NULL` to force a rescan, and restarts ETV cleanly.
 
 ### ErsatzTV scan misses some shows
 
