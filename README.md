@@ -8,6 +8,28 @@ A 12-phase orchestrator (`bootstrap.py`) that turns a fresh Windows box into a f
 
 Built and tested end-to-end on Windows 11, against a WD MyCloud over SMB, with a 3,500-item library. The original upstream `full_setup.py` had a critical bug that made it produce channels nothing could actually play — see **What changed vs. the original repo** below.
 
+## Repo layout
+
+```
+stationmaster/
+├── bootstrap.py          # 12-phase end-to-end orchestrator (Windows-only)
+├── full_setup.py         # ErsatzTV channel builder, runnable standalone
+├── tools/                # diagnostics + library-reorg helpers (see tools/README.md)
+│   ├── audit_movies.py
+│   ├── diagnose_show.py
+│   ├── rescan_libraries.py
+│   ├── reorg_into_seasons.py
+│   ├── reorg_movies.py
+│   └── verify_schedule.py
+├── docs/
+│   └── discovered.txt    # snapshot of `python full_setup.py --discover`
+├── .env.example
+├── requirements.txt
+├── README.md   STEPS.md   CHANGELOG.md
+```
+
+`bootstrap.py` and `full_setup.py` are the only files you need for a fresh install. Everything in `tools/` is for diagnosing problems and reorganizing media after the fact — none of it is required for the happy path.
+
 ## End-to-end flow
 
 ```
@@ -50,6 +72,84 @@ Edit `CHANNEL_DEFS` at the top of `full_setup.py` to customize. The default line
 | 9  | Stand Up          | Anything under `Z:\<your-base>\Stand Up Comedy`   | Shuffle    |
 
 Matching: TV/movie titles use lowercase substring against `patterns`. Fitness + Stand Up match by NAS folder path so they pick up `OtherVideo` items regardless of title metadata.
+
+## Tools
+
+The repo ships with a set of helpers in `tools/` for diagnosing problems, reorganizing media, and operating the stack. See [`tools/README.md`](./tools/README.md) for the full catalog with example invocations.
+
+**End-to-end orchestrator**
+
+| Script | Purpose |
+|---|---|
+| `tools/full_cleanup.py` | Single command — reorg fitness + standup, clean empty folders, wipe playouts, restart ETV, wait for scan, rebuild channels. `--skip-*` flags to resume from any stage. |
+
+**Diagnostics**
+
+| Script | Purpose |
+|---|---|
+| `tools/verify_schedule.py` | "Guide says X, channel plays Y" — walks DB / XMLTV / JF and flags drift |
+| `tools/list_channel_contents.py` | Dump what's in a channel's Collection, grouped by Episode / Movie / OtherVideo |
+| `tools/list_fitness_paths.py` | Every fitness file's title + on-disk path, optionally grouped by folder |
+| `tools/diagnose_show.py` | Why did ETV scan show X and then drop it? Tails the log + walks the folder |
+| `tools/audit_movies.py` | Survey the Movies library — flat / folder-pair / nested classification |
+
+**Library reorganization** (all dry-run by default)
+
+| Script | Purpose |
+|---|---|
+| `tools/reorg_into_seasons.py` | Flat TV-show files -> `Season NN/` subfolders |
+| `tools/reorg_movies.py` | Movies -> `<bin>/<Title (Year)>/<file>` with bundle explosion |
+| `tools/reorg_fitness.py` | Fitness library -> per-program folders (Asylum, T25, P90X, ...) |
+| `tools/reorg_standup.py` | Stand-up library -> per-comedian folders |
+| `tools/cleanup_standup_folders.py` | Fix the standup reorg's wrong-comedian buckets |
+
+**Operations**
+
+| Script | Purpose |
+|---|---|
+| `tools/rescan_libraries.py` | Force ETV to re-scan a library + grep for a title |
+| `tools/delete_channels.py` | Remove stale channels (and their playouts) by number |
+| `tools/create_media_user.py` | Provision a Jellyfin view-only "media" account |
+| `tools/install_nas_remount_task.ps1` | Install a Windows scheduled task that auto-remounts the NAS at logon (fixes Z: missing after reboot) |
+
+Each script is self-contained, supports `--help`, and is safe to dry-run.
+
+## Media (guest) user
+
+A view-only Jellyfin account for TV / phone clients. The account can:
+
+- Play everything in every library
+- Watch Live TV and see the guide
+- **Cannot** delete content, manage Live TV, change server settings, or impersonate other users
+
+Default credentials (from `.env.example`):
+
+| | |
+|---|---|
+| Username | `media` |
+| Password | `media123` |
+
+Create or reconfigure the account at any time:
+
+```powershell
+python tools\create_media_user.py                                    # use defaults
+python tools\create_media_user.py --name family --password welcome   # custom
+python tools\create_media_user.py --force-password-reset             # reset existing
+```
+
+The script is idempotent — if the user already exists it just re-applies the policy. To have `bootstrap.py` provision it as part of a fresh install, set `JELLYFIN_MEDIA_USER` and `JELLYFIN_MEDIA_PASS` in `.env` before running.
+
+## Auto-channel generation
+
+`full_setup.py` can synthesize additional per-show and per-franchise channels on top of the manual `CHANNEL_DEFS` lineup:
+
+```powershell
+# A dedicated channel for every TV show with 10+ episodes, plus one for
+# every movie franchise (see FRANCHISE_DEFS) with 2+ films.
+python full_setup.py --auto-shows-min 10 --auto-movies-min 2
+```
+
+Channel numbers: 1–9 manual category channels, 10–99 per-show, 100+ per-franchise. Same flags can be set via `AUTO_SHOWS_MIN` / `AUTO_MOVIES_MIN` env vars (honored by `bootstrap.py` Phase 10).
 
 ## What changed vs. the original repo
 

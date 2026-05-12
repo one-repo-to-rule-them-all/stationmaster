@@ -58,6 +58,9 @@ JELLYFIN_ADMIN_USER = os.environ.get(
 JELLYFIN_ADMIN_PASS = os.environ.get("JELLYFIN_ADMIN_PASS", "")
 JELLYFIN_EXTRA_USER = os.environ.get("JELLYFIN_EXTRA_USER", "")
 JELLYFIN_EXTRA_PASS = os.environ.get("JELLYFIN_EXTRA_PASS", "")
+# View-only "media" account for TV/phone clients. Leave USER blank to skip.
+JELLYFIN_MEDIA_USER = os.environ.get("JELLYFIN_MEDIA_USER", "")
+JELLYFIN_MEDIA_PASS = os.environ.get("JELLYFIN_MEDIA_PASS", "media123")
 JELLYFIN_INSTALL_TIMEOUT = int(os.environ.get("JELLYFIN_INSTALL_TIMEOUT", "900"))
 
 ETV_HOST          = fs.ETV_HOST
@@ -534,6 +537,65 @@ def create_jellyfin_extra_user(token: str, name: str, password: str) -> None:
         fail(f"Create user failed: {r.status_code} {r.text[:200]}")
 
 
+# ─── Phase 5.4: View-only media user ────────────────────────────────────────
+
+def create_jellyfin_media_user(token: str, name: str, password: str) -> None:
+    """Provision (or reconfigure) a non-admin "media" account that can play
+    everything + watch Live TV but cannot delete content, manage users, or
+    change server settings. The policy is defined by
+    tools.create_media_user.build_media_user_policy.
+
+    Idempotent — safe to re-run; will set the policy on an existing user
+    of the same name."""
+    if not name:
+        return
+    banner(f"Phase 5.4: View-only media user '{name}'")
+
+    # Reuse the policy logic from tools/create_media_user.py so there's a
+    # single source of truth for what "media user" means.
+    sys.path.insert(0, str(Path(__file__).parent / "tools"))
+    try:
+        import create_media_user as cmu
+    except ImportError as e:
+        fail(f"Could not import tools/create_media_user.py: {e}")
+        return
+
+    existing_users = fs.jf_call("GET", "/Users", token) or []
+    user = next((u for u in existing_users
+                 if (u.get("Name") or "").lower() == name.lower()), None)
+
+    if user is None:
+        r = requests.post(
+            f"{JELLYFIN_HOST}/Users/New",
+            json={"Name": name, "Password": password},
+            headers={**fs.jf_auth_header(token),
+                     "Content-Type": "application/json"},
+            timeout=15)
+        if r.status_code not in (200, 201, 204):
+            fail(f"Create '{name}' failed: {r.status_code} {r.text[:200]}")
+            return
+        user = r.json()
+        ok(f"User '{name}' created")
+    else:
+        ok(f"User '{name}' already exists — reusing")
+
+    user_id = user["Id"]
+    existing_policy = cmu.fetch_user_policy(token, user_id) or {}
+    policy = cmu.build_media_user_policy(existing_policy)
+    if cmu.set_user_policy(token, user_id, policy):
+        ok(f"Policy applied (no delete, no admin, Live TV enabled)")
+    else:
+        fail(f"Failed to apply policy for '{name}'")
+        return
+
+    issues = cmu.verify_policy_locked_down(cmu.fetch_user_policy(token, user_id) or {})
+    if issues:
+        for i in issues:
+            warn(f"  policy issue: {i}")
+    else:
+        ok(f"Policy verified")
+
+
 # ─── Phase 5.5: Defender exclusions ──────────────────────────────────────────
 
 def configure_defender_exclusions() -> None:
@@ -833,7 +895,24 @@ def restart_and_scan(exe: str) -> bool:
 
 def build_channels() -> tuple:
     banner("Phase 10: Build IP channels in ErsatzTV")
-    return fs.build_channels(dry_run=False)
+    # Honor AUTO_SHOWS_MIN / AUTO_MOVIES_MIN env vars for auto-generated
+    # per-show and per-franchise channels. 0 / unset = disabled.
+    try:
+        auto_shows = int(os.environ.get("AUTO_SHOWS_MIN", "0"))
+    except ValueError:
+        auto_shows = 0
+    try:
+        auto_movies = int(os.environ.get("AUTO_MOVIES_MIN", "0"))
+    except ValueError:
+        auto_movies = 0
+    if auto_shows or auto_movies:
+        info(f"Auto-channel generation: shows_min={auto_shows}, "
+             f"movies_min={auto_movies}")
+    return fs.build_channels(
+        dry_run=False,
+        auto_shows_min=auto_shows,
+        auto_movies_min=auto_movies,
+    )
 
 
 # ─── Phase 11: Restart for playouts ──────────────────────────────────────────
@@ -980,6 +1059,9 @@ def main():
         if JELLYFIN_EXTRA_USER:
             create_jellyfin_extra_user(token, JELLYFIN_EXTRA_USER,
                                        JELLYFIN_EXTRA_PASS)
+        if JELLYFIN_MEDIA_USER:
+            create_jellyfin_media_user(token, JELLYFIN_MEDIA_USER,
+                                       JELLYFIN_MEDIA_PASS)
     else:
         info("Skipping library / user config (--skip-libs)")
 
@@ -1008,23 +1090,4 @@ def main():
     else:
         info("Skipping ErsatzTV library config (--skip-libs)")
 
-    # Phase 9: Wait for scan (won't restart ErsatzTV if already running)
-    if not restart_and_scan(exe):
-        warn("Continuing despite incomplete scan — channels may be sparse.")
-
-    # Phase 10: Build channels
-    ok_count, fail_count = build_channels()
-
-    # Phase 11: Restart for playouts
-    restart_for_playouts(exe)
-
-    # Phase 12: Wire up Live TV
-    wire_up_live_tv(JELLYFIN_ADMIN_USER, JELLYFIN_ADMIN_PASS)
-
-    print_summary(JELLYFIN_ADMIN_USER, JELLYFIN_ADMIN_PASS,
-                  JELLYFIN_EXTRA_USER, JELLYFIN_EXTRA_PASS,
-                  ok_count, fail_count)
-
-
-if __name__ == "__main__":
-    main()
+    # Phase 9: Wai
