@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Local config (use .env.example as the template)
+.env
+
+# Diagnostic / one-off output files
+asylum.txt
+dragon_movies.txt
+dragon_show.txt
+*.snapshot.sqlite3
+
+# Editor noise
+.vscode/
+.idea/
+*.swp

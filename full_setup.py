@@ -114,6 +114,11 @@ ORDER_SHUFFLE  = 1
 # patterns:  list of lowercase substrings matched against the show/movie title.
 # Empty patterns = catch-all (used for the "All My Media" channel).
 # order:    0=InOrder (series), 1=Shuffle (movies / variety)
+#
+# Numbering scheme:
+#   1-9    : core / catch-all channels (manual)
+#   10-99  : per-show channels (manual or auto-generated when --auto-shows-min)
+#   100+   : per-franchise movie channels (auto-generated when --auto-movies-min)
 CHANNEL_DEFS = [
     {"number": 1, "name": "All My Media",   "patterns": [],
         "order": ORDER_SHUFFLE},
@@ -127,7 +132,7 @@ CHANNEL_DEFS = [
             "family guy", "that 70's show", "that 70s show",
             "parks and recreation", "it always sunny", "always sunny",
             "silicon valley", "kenan and kel", "wonder years",
-            "rick and morty", "south park",
+            "rick and morty", "south park", "i love lucy",
         ],
         "order": ORDER_SHUFFLE},
 
@@ -136,17 +141,14 @@ CHANNEL_DEFS = [
             "animaniacs", "beakman", "rocko", "tiny toon",
             "are you afraid of the dark", "rugrats", "hey arnold",
             "powerpuff", "recess", "dexter's lab",
+            "boondocks", "the boondocks",
         ],
         "order": ORDER_SHUFFLE},
 
-    # Note "tails from the crypt" — kept the user's typo so it still matches.
-    {"number": 4, "name": "Drama & Horror",
-        "patterns": [
-            "walking dead", "american horror story", "ozark",
-            "tales from the crypt", "tails from the crypt",
-            "high castle",
-        ],
-        "order": ORDER_SHUFFLE},
+    # Retired: was #4 Drama & Horror. The dedicated #13 Horror and
+    # #14 Drama channels (added in the genre-channel pass) cover its
+    # content with better separation. Use tools/delete_channels.py 4
+    # to remove the stale row from ETV's DB after this rebuild.
 
     {"number": 5, "name": "Anime",
         "patterns": [
@@ -167,6 +169,360 @@ CHANNEL_DEFS = [
         "order": ORDER_SHUFFLE},
     {"number": 9, "name": "Stand Up",       "patterns": ["stand up", "standup"],
         "order": ORDER_SHUFFLE},
+
+    # ─── Dedicated single-show channels ──────────────────────────────────────
+    # Explicit additions (always exist regardless of --auto-shows-min).
+    {"number": 10, "name": "I Love Lucy",
+        "patterns": ["i love lucy"], "order": ORDER_IN_ORDER},
+    {"number": 11, "name": "The Boondocks",
+        "patterns": ["boondocks", "the boondocks"], "order": ORDER_IN_ORDER},
+
+    # ─── Genre channels (real-TV-station style) ──────────────────────────────
+    # Curated against the user's library. Patterns are matched whole-word so
+    # short keywords ("alien", "tron") don't false-positive across the
+    # lineup. Each channel runs in shuffle so it feels like a TV station,
+    # not a marathon.
+    {"number": 12, "name": "Action",
+        "patterns": [
+            # Marvel + DC big actioners
+            "avengers", "iron man", "captain america", "thor",
+            "black panther", "black widow", "captain marvel",
+            "doctor strange", "guardians of the galaxy",
+            "spider man", "spider-man", "deadpool",
+            "the dark knight", "batman", "man of steel",
+            "justice league", "the suicide squad",
+            # Action franchises
+            "john wick", "mission impossible",
+            "die hard", "rambo", "expendables", "transporter",
+            "fast and furious", "fast.and.furious",
+            "bad boys", "rush hour",
+            "kingsman", "the kings man",
+            "x men", "x-men", "logan", "wolverine",
+            "mad max", "indiana jones",
+            "kill bill", "the equalizer",
+            "shaft", "the gray man", "wrath of man",
+            "lara croft", "tomb raider",
+            "samaritan", "mortal kombat", "kingdom of heaven",
+            "blade", "blade ii", "blade trinity",
+            "black hawk down", "we were soldiers",
+            "act of valor", "american sniper",
+            "the man from toronto", "red notice",
+            "plane", "the last duel",
+        ],
+        "order": ORDER_SHUFFLE},
+
+    {"number": 13, "name": "Horror",
+        "patterns": [
+            "friday the 13th", "jason goes to hell", "jason lives",
+            "jason takes",
+            "halloween",  # includes Halloween Kills / Halloweentown
+            "the conjuring", "annabelle", "the nun",
+            "the curse of la llorona",
+            "poltergeist", "hellraiser",
+            "the texas chainsaw", "texas chainsaw massacre",
+            "the shining", "doctor sleep",
+            "it 2017", "it chapter 2",
+            "terrifier", "smile",
+            "the popes exorcist", "the devil conspiracy",
+            "the people under the stairs", "the wicker man",
+            "the black phone", "antlers",
+            "trick r treat", "trench 11",
+            "brightburn", "the invitation",
+            "the dead dont die", "the mist",
+            "alien", "alien vs predator", "predator",
+            "the munsters",
+            "scream", "saw", "the grudge", "devils due",
+            "the curse of the were-rabbit",
+            "3 from hell",
+        ],
+        "order": ORDER_SHUFFLE},
+
+    {"number": 14, "name": "Drama",
+        "patterns": [
+            "the godfather",
+            "the green mile", "forrest gump",
+            "the wolf of wall street", "the big short",
+            "no country for old men", "three billboards",
+            "fences", "malcolm x", "american history x",
+            "12 years a slave", "django unchained",
+            "blood diamond", "we were soldiers",
+            "the basketball diaries", "stand and deliver",
+            "good will hunting", "a time to kill",
+            "the founder", "the founding of a republic",
+            "saving mr banks", "king richard",
+            "the banker", "emancipation",
+            "all quiet on the western front",
+            "babylon", "the social network",
+            "manchester by the sea", "moonlight",
+            "spotlight", "the basketball diaries",
+            "se7en", "memento", "insomnia",
+            "erin brockovich", "i am sam",
+            "the choice", "five feet apart",
+            "the green mile", "revolutionary road",
+            "hell or high water", "margin call",
+            "patch adams", "life of a king",
+            "my sisters keeper", "honey boy",
+            "ozark",
+        ],
+        "order": ORDER_SHUFFLE},
+
+    {"number": 15, "name": "Sci-Fi",
+        "patterns": [
+            "the matrix", "blade runner",
+            "star trek", "star wars",
+            "terminator", "the terminator",
+            "alien", "predator",
+            "interstellar", "inception",
+            "ready player one", "in time", "elysium",
+            "i am legend", "world war z",
+            "ex machina", "arrival",
+            "tron", "tron legacy", "tron ares",
+            "dune",
+            "2001 a space odyssey",
+            "edge of tomorrow",
+            "minority report", "total recall",
+            "looper", "real steel",
+            "transformers", "transformers one",
+            "passengers", "spiderhead",
+            "kingdom of the planet of the apes",
+            "avatar", "the way of water",
+        ],
+        "order": ORDER_SHUFFLE},
+
+    {"number": 16, "name": "Comedy",
+        "patterns": [
+            # Sandler-ish + studio comedies
+            "happy gilmore", "big daddy", "click",
+            "billy madison", "mr deeds", "anger management",
+            "blended", "bedtime stories", "grown ups",
+            "i now pronounce you chuck and larry",
+            "you don't mess with the zohan",
+            "eight crazy nights", "going overboard",
+            "punch drunk love", "the wedding singer",
+            "joe dirt", "joe dirt 2",
+            "the longest yard", "white chicks",
+            "talladega nights", "tropic thunder",
+            "step brothers", "the other guys",
+            "the hangover",
+            "scary movie",
+            "21 jump street", "22 jump street",
+            "pineapple express", "this is the end",
+            "we're the millers", "ferris buellers day off",
+            "10 things i hate about you",
+            "nacho libre", "a million ways to die in the west",
+            "european vacation", "national lampoons",
+            "norbit", "the mask",
+            "half baked", "friday", "next friday",
+            "friday after next",
+            "the watchmen",
+            "anchor man",
+            "dumb and dumber",
+        ],
+        "order": ORDER_SHUFFLE},
+
+    # ─── Fitness program sub-channels ────────────────────────────────────────
+    # Each one targets a specific program inside the user's Fitness folder.
+    # Patterns match OtherVideoMetadata.Title — discover_media buckets
+    # fitness items by title so these specific-program channels can match.
+    #
+    # Tuned to the actual library, two-phase Asylum:
+    #   - Volume 1 files are bare workout names ("Speed & Agility.mp4")
+    #     in a folder named just "Asylum". We match on the FOLDER name
+    #     (parent dir), which discover_media now buckets on.
+    #   - Volume 2 files are prefixed "asylum 2 ~ XX ~ name.mp4".
+    #     "^asylum$" is a regex anchor matching the folder name "Asylum"
+    #     exactly — won't match "Asylum 2".
+    {"number": 79, "name": "Asylum V1",
+        "patterns": [
+            "insanity asylum v1",         # folder name after reorg
+            "asylum v1",
+            "asylum vol 1",
+            "insanity the asylum vol 1",
+        ],
+        "order": ORDER_IN_ORDER},
+    {"number": 80, "name": "Asylum V2",
+        "patterns": [
+            "insanity asylum v2",         # folder name after reorg
+            "asylum vol 2", "asylum volume 2", "asylum v2",
+            "asylum 2",                   # matches "asylum 2 ~ ..." filenames
+        ],
+        "order": ORDER_IN_ORDER},
+    {"number": 81, "name": "T25 Alpha",
+        "patterns": [
+            "t25 cardio alpha", "t25 speed 1.0 alpha",
+            "t25 total body circuit alpha",
+            "t25 focus ab intervals alpha", "t25 ab intervals alpha",
+            "t25 lower focus alpha",
+            "t25 stretch",            # the alpha-phase stretch session
+            "focus t25 alpha",        # generic fallback
+        ],
+        "order": ORDER_IN_ORDER},
+    {"number": 82, "name": "T25 Beta",
+        "patterns": [
+            "t25 core cardio beta", "t25 speed 2.0 beta",
+            "t25 rip't circuit beta", "t25 ript circuit beta",
+            "t25 dynamic core beta",
+            "t25 upper focus beta",
+            "t25 core speed beta",
+            "focus t25 beta",         # generic fallback
+        ],
+        "order": ORDER_IN_ORDER},
+]
+
+
+# ─── Curated movie-franchise definitions ─────────────────────────────────────
+# auto_generate_channel_defs() uses this list when --auto-movies-min is set.
+# Each entry produces ONE channel bundling all matching films together
+# (e.g. all 8 Harry Potter films land on a single "Harry Potter" channel
+# rather than 8 channels). Patterns are case-insensitive substring matches
+# against discovered title keys; the ^...$ form is a regex anchor for short
+# words like "cars" or "tron" that would otherwise overmatch.
+FRANCHISE_DEFS = [
+    {"name": "Marvel Cinematic Universe", "patterns": [
+        "avengers", "iron man", "captain america", "thor",
+        "black panther", "black widow", "captain marvel",
+        "doctor strange", "doctor.strange", "guardians of the galaxy",
+        "ant man", "spider man", "spider-man",
+        "the.incredible.hulk", "eternals", "shazam", "morbius",
+        "venom", "deadpool", "ultimate.avengers",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "DC Films", "patterns": [
+        "batman", "the dark knight", "joker",
+        "the suicide squad", "man.of.steel", "wonder woman",
+        "justice league", "zack.snyders.justice.league",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Harry Potter", "patterns": [
+        "harry.potter", "harry_potter", "fantastic beasts",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Mission: Impossible", "patterns": [
+        "mission.impossible",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "The Matrix", "patterns": [
+        "the.matrix",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Pirates of the Caribbean", "patterns": [
+        "pirates.of.the.caribbean",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Terminator", "patterns": [
+        "terminator",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Indiana Jones", "patterns": [
+        "indiana.jones",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Resident Evil Films", "patterns": [
+        "resident evil", "resident.evil",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Friday the 13th", "patterns": [
+        "friday the 13th", "friday.the.13th",
+        "jason goes to hell", "jason lives", "jason takes",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "X-Men", "patterns": [
+        "x-men", "x.men", "x2.x-men", "x.first.class",
+        "logan", "wolverine",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Rocky", "patterns": [
+        "rocky",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Rush Hour", "patterns": [
+        "rush.hour",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "The Hangover", "patterns": [
+        "the.hangover",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Halloween / Halloweentown", "patterns": [
+        "halloween",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "The Hunger Games", "patterns": [
+        "the.hunger.games", "catching.fire", "mockingjay",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Toy Story", "patterns": [
+        "toy.story", "toy story",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Shrek", "patterns": [
+        "shrek",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Cars (Pixar)", "patterns": [
+        "^cars$", "cars.2", "cars.3",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Ice Age", "patterns": [
+        "ice age",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Despicable Me & Minions", "patterns": [
+        "despicable.me", "minions",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Lego Movies", "patterns": [
+        "the.lego",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Bad Boys", "patterns": [
+        "bad boys",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Scary Movie", "patterns": [
+        "scary movie", "scary.movie",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Back to the Future", "patterns": [
+        "back.to.the.future",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Men in Black", "patterns": [
+        "men.in.black",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Predator / Alien", "patterns": [
+        "predator", "alien.vs.predator", "aliens",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Conjuring Universe", "patterns": [
+        "the.conjuring", "annabelle", "the.nun",
+        "the.curse.of.la.llorona",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Poltergeist", "patterns": [
+        "poltergeist",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Jurassic Park / World", "patterns": [
+        "jurassic.park", "jurassic.world",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Home Alone", "patterns": [
+        "home alone", "home.alone",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Tron", "patterns": [
+        "^tron$", "tron.legacy", "tron.ares",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Tremors", "patterns": [
+        "tremors",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Hannibal Lecter", "patterns": [
+        "hannibal", "red.dragon",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Dragon Ball Movies", "patterns": [
+        "dragon ball z -", "dragon ball -", "dragon ball super -",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Tarzan", "patterns": [
+        "tarzan",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Star Trek", "patterns": [
+        "star.trek", "star trek",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Lilo & Stitch", "patterns": [
+        "lilo", "stitch",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Madagascar / Kung Fu Panda", "patterns": [
+        "madagascar", "kung.fu.panda", "kung fu panda",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "How To Train Your Dragon", "patterns": [
+        "how.to.train.your.dragon",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "The Godfather", "patterns": [
+        "the godfather", "the.godfather",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Blade", "patterns": [
+        "^blade$", "blade ii", "blade.trinity",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "The Incredibles", "patterns": [
+        "the.incredibles",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Young Guns", "patterns": [
+        "young.guns",
+    ], "order": ORDER_IN_ORDER},
+    {"name": "Mad Max", "patterns": [
+        "mad max", "mad.max",
+    ], "order": ORDER_IN_ORDER},
 ]
 
 DRY_RUN = False  # overridden by --dry-run flag
@@ -427,6 +783,157 @@ def get_channel_cols(conn) -> set:
     return get_table_cols(conn, "Channel")
 
 
+# ─── Auto-channel generation ─────────────────────────────────────────────────
+
+AUTO_SKIP_KEYS = {"fitness", "stand up", "standup"}
+
+
+def _is_show_group(conn, group_key: str) -> bool:
+    """True if this group corresponds to a TV show in ShowMetadata."""
+    row = conn.execute(
+        "SELECT 1 FROM ShowMetadata WHERE LOWER(TRIM(Title)) = ? LIMIT 1",
+        (group_key,)).fetchone()
+    return row is not None
+
+
+def _existing_pattern_set() -> set:
+    """All patterns already covered by manual CHANNEL_DEFS — used to avoid
+    duplicating shows into both a category channel AND an auto-channel."""
+    seen = set()
+    for d in CHANNEL_DEFS:
+        for p in d.get("patterns", []):
+            seen.add(p.lower())
+    return seen
+
+
+def _title_case(key: str) -> str:
+    """Best-effort presentation form for an auto-generated channel name."""
+    s = key.replace(".", " ").replace("_", " ")
+    s = " ".join(w for w in s.split() if w)
+    return s.title()
+
+
+def _pat_matches(pattern: str, group_key: str) -> bool:
+    """Pattern matcher used for both CHANNEL_DEFS and FRANCHISE_DEFS.
+
+    Three forms supported:
+      - `^...$` : full regex anchor, matched as-is against group_key.
+      - plain   : whole-word match anchored at the START of a word, no
+                  trailing boundary required. Both pattern and key are
+                  normalized so that '.', '_', '-' all read as spaces.
+
+    The whole-word-start anchor is what fixes the famous "rocko matches
+    Erin Brockovich" bug from substring matching:
+      - "rocko"  → matches "rockos modern life"  ✓ (start of word)
+      - "rocko"  → does NOT match "erin brockovich" ✗ (mid-word)
+      - "harry potter" → matches "harry.potter and the chamber of secrets" ✓
+      - "the lord of the rings" → matches "the lord of the rings" ✓
+    """
+    import re as _re
+    if pattern.startswith("^") and pattern.endswith("$"):
+        return _re.match(pattern, group_key) is not None
+    pat_norm = _re.sub(r"[._\-]+", " ", pattern.lower()).strip()
+    key_norm = _re.sub(r"[._\-]+", " ", group_key.lower()).strip()
+    return _re.search(r"\b" + _re.escape(pat_norm), key_norm) is not None
+
+
+def auto_generate_channel_defs(conn, groups: dict, show_min: int = 0,
+                               movie_min: int = 0,
+                               start_show_number: int = 20,
+                               start_franchise_number: int = 100) -> list:
+    """Build additional CHANNEL_DEFS entries from discovered media.
+
+    show_min   : minimum episode count for a per-show channel (0 = skip)
+    movie_min  : minimum film count for a franchise channel (0 = skip)
+
+    Returns a list of channel-def dicts to APPEND to CHANNEL_DEFS. Skips:
+      - shows already explicitly covered by a manual pattern
+      - franchises whose union doesn't hit movie_min items
+      - taken channel numbers (collision detection vs. CHANNEL_DEFS)
+    """
+    additions = []
+    taken = {int(d["number"]) for d in CHANNEL_DEFS}
+
+    def _alloc(start: int) -> int:
+        n = start
+        while n in taken:
+            n += 1
+        taken.add(n)
+        return n
+
+    existing_patterns = _existing_pattern_set()
+
+    if show_min > 0:
+        # Sort by (episode count desc, then title asc) so channel numbers
+        # stay stable across rebuilds. Without the title tiebreaker, two
+        # shows with the same episode count (e.g. House of Dragons + The
+        # Patient at 10 episodes each) flip slots run-to-run depending on
+        # Python's dict iteration order.
+        show_candidates = sorted(
+            ((k, v) for k, v in groups.items()
+             if k not in AUTO_SKIP_KEYS and len(v) >= show_min),
+            key=lambda x: (-len(x[1]), x[0]),
+        )
+        # Dedupe by NAME: if a manual CHANNEL_DEFS entry already exists
+        # with the same title-cased show name (e.g. "I Love Lucy" at #10
+        # or "The Boondocks" at #11), don't also auto-generate a second
+        # channel for the same show. Category channels (Sitcoms, Cartoons)
+        # are unaffected — we only skip when the manual lineup has a SHOW
+        # with the same exact name.
+        existing_show_names = {d["name"].lower() for d in CHANNEL_DEFS}
+        next_n = start_show_number
+        for key, ids in show_candidates:
+            candidate_name = _title_case(key).lower()
+            if candidate_name in existing_show_names:
+                continue
+            if not _is_show_group(conn, key):
+                continue
+            num = _alloc(next_n)
+            additions.append({
+                "number": num,
+                "name": _title_case(key),
+                "patterns": [key],
+                "order": ORDER_IN_ORDER,
+            })
+            next_n = num + 1
+
+    if movie_min > 0:
+        next_n = start_franchise_number
+        for fr in FRANCHISE_DEFS:
+            patterns = [p.lower() for p in fr["patterns"]]
+            matching = []
+            for group_key, ids in groups.items():
+                if group_key in AUTO_SKIP_KEYS:
+                    continue
+                if _is_show_group(conn, group_key):
+                    continue
+                if any(_pat_matches(p, group_key) for p in patterns):
+                    matching.extend(ids)
+            seen_ids = set()
+            matching = [i for i in matching
+                        if not (i in seen_ids or seen_ids.add(i))]
+            if len(matching) < movie_min:
+                continue
+            num = _alloc(next_n)
+            additions.append({
+                "number": num,
+                "name": fr["name"],
+                "patterns": fr["patterns"],
+                "order": fr.get("order", ORDER_IN_ORDER),
+                # CRITICAL: pre-attach the TV-show-filtered media_ids.
+                # Without this, assign_channels re-runs the patterns
+                # against ALL groups including TV shows, so franchise
+                # channels end up polluted with episodes whose show
+                # name happens to share a prefix with the franchise
+                # (e.g. "Dragon Ball Z" TV show episodes leaking into
+                # the "Dragon Ball Movies" franchise channel).
+                "media_ids": matching,
+            })
+            next_n = num + 1
+
+    return additions
+
+
 # ─── Media discovery ─────────────────────────────────────────────────────────
 
 def discover_media(conn) -> dict:
@@ -472,19 +979,27 @@ def discover_media(conn) -> dict:
     for r in rows:
         raw_path = (r["Path"] or "").replace("\\", "/").lower()
         title    = (r["Title"] or "untitled").lower().strip()
+        # ALWAYS bucket by title — this is what lets sub-channels (e.g.
+        # "Asylum V1", "Asylum V2", "TMax 24 Alpha") match specific fitness
+        # programs by their filename rather than the umbrella Fitness bucket.
+        if title and title != "untitled":
+            add(title, r["Id"])
+        # Plus a category bucket so the catch-all Fitness / Stand Up
+        # channels keep working. Same media item ends up in BOTH groups —
+        # assign_channels dedupes per-channel so this is safe.
         if "fitness" in raw_path:
             add("fitness", r["Id"])
         elif ("stand up" in raw_path or "standup" in raw_path
               or "comedy" in raw_path):
             add("stand up", r["Id"])
-        else:
-            add(title, r["Id"])
 
     return groups
 
 
-def assign_channels(groups: dict) -> list:
-    """Match discovered media groups to CHANNEL_DEFS."""
+def assign_channels(groups: dict, channel_defs=None) -> list:
+    """Match discovered media groups to channel_defs (defaults to CHANNEL_DEFS).
+    Patterns support literal substring and `^anchored$` regex form."""
+    defs = channel_defs if channel_defs is not None else CHANNEL_DEFS
     tasks = []
     all_ids: list = []
     for ids in groups.values():
@@ -493,14 +1008,22 @@ def assign_channels(groups: dict) -> list:
     seen: set = set()
     unique_all = [i for i in all_ids if not (i in seen or seen.add(i))]
 
-    for ch_def in CHANNEL_DEFS:
+    for ch_def in defs:
+        # If the def already brought its own media_ids (e.g. a franchise
+        # def from auto_generate_channel_defs that pre-filtered out TV
+        # shows), use those directly. Otherwise fall back to running the
+        # patterns against every group.
+        if ch_def.get("media_ids") is not None:
+            tasks.append(dict(ch_def))
+            continue
+
         patterns = ch_def["patterns"]
         if not patterns:
             tasks.append({**ch_def, "media_ids": unique_all})
             continue
         matched: list = []
         for group_key, ids in groups.items():
-            if any(p in group_key for p in patterns):
+            if any(_pat_matches(p.lower(), group_key) for p in patterns):
                 matched.extend(ids)
         seen2: set = set()
         matched = [i for i in matched if not (i in seen2 or seen2.add(i))]
@@ -899,8 +1422,15 @@ def configure_jellyfin(username: str, password: str) -> None:
 
 # ─── Channel-building orchestration (callable from bootstrap.py) ─────────────
 
-def build_channels(dry_run: bool = False) -> tuple:
+def build_channels(dry_run: bool = False, auto_shows_min: int = 0,
+                   auto_movies_min: int = 0) -> tuple:
     """Open the ErsatzTV DB, discover media, create channels.
+
+    auto_shows_min  : if > 0, auto-create per-show channels for shows with
+                      at least N episodes (alongside manual CHANNEL_DEFS).
+    auto_movies_min : if > 0, auto-create per-franchise channels for
+                      franchises whose union has at least N films.
+
     Returns (ok_count, fail_count). Caller is responsible for restart."""
     global DRY_RUN
     DRY_RUN = dry_run
@@ -912,7 +1442,18 @@ def build_channels(dry_run: bool = False) -> tuple:
     total = sum(len(v) for v in groups.values())
     print(f"  {len(groups)} unique shows/movies ({total} total MediaItems)")
 
-    tasks = assign_channels(groups)
+    defs = list(CHANNEL_DEFS)
+    if auto_shows_min > 0 or auto_movies_min > 0:
+        extras = auto_generate_channel_defs(
+            conn, groups,
+            show_min=auto_shows_min, movie_min=auto_movies_min)
+        print(f"  + {len(extras)} auto-generated channel defs "
+              f"(shows_min={auto_shows_min}, movies_min={auto_movies_min})")
+        for e in extras:
+            print(f"      #{e['number']:>3} {e['name']}")
+        defs.extend(extras)
+
+    tasks = assign_channels(groups, channel_defs=defs)
 
     print("\n-- Configure channels --")
     ok_count = 0
@@ -966,6 +1507,13 @@ def main():
                         help="Jellyfin admin username")
     parser.add_argument("--jellyfin-password", default="",
                         help="Jellyfin admin password")
+    parser.add_argument("--auto-shows-min", type=int, default=0,
+                        help="Auto-generate a per-show channel for every "
+                             "show with at least N episodes (0 = disabled)")
+    parser.add_argument("--auto-movies-min", type=int, default=0,
+                        help="Auto-generate a per-franchise channel "
+                             "(see FRANCHISE_DEFS) when its film count "
+                             ">= N (0 = disabled)")
     args = parser.parse_args()
 
     DRY_RUN = args.dry_run
@@ -1004,7 +1552,11 @@ def main():
             print(f"  {len(ids):4d}  {g}")
         sys.exit(0)
 
-    ok_count, fail_count = build_channels(dry_run=DRY_RUN)
+    ok_count, fail_count = build_channels(
+        dry_run=DRY_RUN,
+        auto_shows_min=args.auto_shows_min,
+        auto_movies_min=args.auto_movies_min,
+    )
 
     if not DRY_RUN and not args.no_restart and ok_count > 0:
         print("\n-- Step 3: Restart ErsatzTV (triggers playout builds) --")
@@ -1018,7 +1570,6 @@ def main():
         if verify_ersatztv():
             configure_jellyfin(args.jellyfin_user, args.jellyfin_password)
         else:
-            print("\n  Skipping Jellyfin setup -- ErsatzTV is not fully ready.")
             print("  Re-run with --jellyfin-only once ErsatzTV is healthy.")
 
     print("\n" + "-"*55)
