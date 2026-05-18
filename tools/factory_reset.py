@@ -772,20 +772,14 @@ def stream_test():
 
 def jf_wire(token):
     banner(9, "JF-WIRE — add M3U tuner + XMLTV provider in Jellyfin")
-    # Detect LAN IP for URLs JF will fetch from
-    lan = os.environ.get("ERSATZTV_LAN")
-    if not lan:
-        import socket
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            lan_ip = s.getsockname()[0]
-            s.close()
-            lan = f"http://{lan_ip}:8409"
-        except Exception:
-            lan = ETV_HOST  # fall back to localhost
-    m3u_url = f"{lan}/iptv/channels.m3u"
-    xmltv_url = f"{lan}/iptv/xmltv.xml"
+    # Both JF and ETV run on the same machine in this stack, so the URLs
+    # we register in JF should point at localhost. That insulates the
+    # setup from DHCP LAN-IP rotations -- the #1 cause of "Live TV stopped
+    # working after a reboot" issues. Override with JF_ETV_URL if you ever
+    # split JF and ETV across different machines.
+    jf_etv = os.environ.get("JF_ETV_URL", ETV_HOST)
+    m3u_url = f"{jf_etv}/iptv/channels.m3u"
+    xmltv_url = f"{jf_etv}/iptv/xmltv.xml"
     ok(f"M3U URL  : {m3u_url}")
     ok(f"XMLTV URL: {xmltv_url}")
 
@@ -794,7 +788,12 @@ def jf_wire(token):
         r = requests.post(
             f"{JF_HOST}/LiveTv/TunerHosts",
             headers={**jf_hdr(token), "Content-Type": "application/json"},
-            json={"Type": "m3u", "Url": m3u_url, "TunerCount": 1,
+            # TunerCount=4 by default: client + Apple TV + spare slot for
+            # transcode restarts. TunerCount=1 hits "M3U simultaneous stream
+            # limit" any time a previous session doesn't release its slot
+            # cleanly. Override via JF_TUNER_COUNT in .env.
+            json={"Type": "m3u", "Url": m3u_url,
+                  "TunerCount": int(os.environ.get("JF_TUNER_COUNT", "4")),
                   "AllowHWTranscoding": False},
             timeout=20,
         )

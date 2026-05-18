@@ -1,0 +1,84 @@
+<!--
+  WinSW service descriptor for ErsatzTV.
+
+  Layout this XML expects:
+      %USERPROFILE%\ersatztv\
+          ErsatzTV.exe
+          ErsatzTV.Service.exe       (WinSW, renamed to match this XML's basename)
+          ErsatzTV.Service.xml       (this file, renamed on install)
+          logs\                      (WinSW writes here)
+
+  The PowerShell installer (tools/install_ersatztv_service.ps1) copies this XML
+  in as `ErsatzTV.Service.xml` and drops WinSW.NET4.exe alongside it as
+  `ErsatzTV.Service.exe`. WinSW resolves relative paths against its own
+  location, so we can keep this XML portable.
+
+  Service identity is NOT set here — committing a password to git is a
+  non-starter. The installer prompts via Get-Credential and applies the logon
+  account with `sc.exe config` after `WinSW install` completes.
+-->
+<service>
+    <id>ErsatzTV</id>
+    <name>ErsatzTV</name>
+    <description>ErsatzTV channel scheduler. Serves M3U + XMLTV at :8409 for Jellyfin Live TV. Managed by stationmaster.</description>
+
+    <!-- Resolved relative to this XML's directory by WinSW. -->
+    <executable>ErsatzTV.exe</executable>
+    <workingdirectory>%BASE%</workingdirectory>
+
+    <!-- Autostart on boot, but delayed so we don't fight the SMB client coming up. -->
+    <startmode>Automatic</startmode>
+    <delayedAutoStart>true</delayedAutoStart>
+
+    <!--
+      Depend on the SMB client + workstation service so UNC paths resolve at
+      service start. Without this, ErsatzTV can race ahead of the SMB stack on
+      a cold boot and log "path not found" against \\wdmycloud\Public.
+    -->
+    <depend>LanmanWorkstation</depend>
+
+    <!--
+      Logs: rotate by size so the directory doesn't grow unbounded. ErsatzTV's
+      own logs still go to %LOCALAPPDATA%\ersatztv\logs\ — these are the
+      service-wrapper logs (stdout/stderr capture, start/stop events).
+    -->
+    <log mode="roll-by-size">
+        <sizeThreshold>10240</sizeThreshold>
+        <keepFiles>8</keepFiles>
+    </log>
+    <logpath>%BASE%\logs</logpath>
+
+    <!--
+      Crash policy:
+        - First failure:    wait 5s, restart
+        - Second failure:   wait 15s, restart
+        - Subsequent:       wait 60s, restart (caps Windows at 3 entries)
+      `resetfailure` is the no-fault interval after which Windows clears the
+      failure counter.
+    -->
+    <onfailure action="restart" delay="5 sec"/>
+    <onfailure action="restart" delay="15 sec"/>
+    <onfailure action="restart" delay="60 sec"/>
+    <resetfailure>1 hour</resetfailure>
+
+    <!--
+      Environment. TZ matches the value in .env so ErsatzTV's playout times
+      match what the bootstrap baked into the schedules.
+    -->
+    <env name="TZ" value="America/Chicago"/>
+
+    <!--
+      Stop gracefully. ErsatzTV doesn't install a Ctrl+C handler reliably on
+      Windows, so give it a generous window before WinSW falls back to
+      taskkill. The SQLite WAL needs the clean shutdown to checkpoint.
+    -->
+    <stoptimeout>30 sec</stoptimeout>
+    <stopparentprocessfirst>true</stopparentprocessfirst>
+
+    <!--
+      Priority kept at normal. ErsatzTV transcoding (when a client is watching)
+      is FFmpeg-heavy; if you want to deprioritize it relative to QA workloads
+      on the same box, switch this to BelowNormal.
+    -->
+    <priority>Normal</priority>
+</service>
