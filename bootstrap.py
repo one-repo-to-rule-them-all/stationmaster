@@ -991,6 +991,28 @@ def main():
         # NOTE: --resume keeps libs phase so a failed Jellyfin lib creation
         # gets retried.
 
+    # Auto-init .env from .env.example on first run so a fresh clone really
+    # is "one command, done". We only do this when .env is genuinely missing
+    # -- we never overwrite an existing one.
+    env_file_check = SCRIPT_DIR / ".env"
+    env_example    = SCRIPT_DIR / ".env.example"
+    if not env_file_check.exists() and env_example.exists():
+        import shutil
+        shutil.copy2(env_example, env_file_check)
+        print(f"  + Created .env from .env.example. Review it if your")
+        print(f"    NAS path or library folder names differ from defaults:")
+        print(f"      {env_file_check}")
+        try:
+            new_unc = input(
+                f"  NAS UNC path [{NAS_UNC_PATH}]: ").strip()
+            if new_unc:
+                update_env_file(env_file_check, "NAS_UNC_PATH", new_unc)
+                # Reload so the running process sees the new value
+                os.environ["NAS_UNC_PATH"] = new_unc
+                globals()["NAS_UNC_PATH"] = new_unc
+        except EOFError:
+            pass  # non-interactive run (CI etc.) -- accept default
+
     banner("MEDIA SERVER BOOTSTRAP — Jellyfin + ErsatzTV + Live TV")
     print(f"  Workspace          : {SCRIPT_DIR}")
     print(f"  NAS UNC path       : {NAS_UNC_PATH}")

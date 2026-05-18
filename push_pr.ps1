@@ -3,12 +3,12 @@
 # If gh CLI is installed, also opens the PR. Otherwise prints the GitHub URL.
 
 # Don't use 'Stop' globally -- it makes native commands (git, gh) abort the
-# script the moment they write ANYTHING to stderr, even informational
-# "nothing to do" messages. We check $LASTEXITCODE explicitly where it matters.
+# script the moment they write ANYTHING to stderr. We check $LASTEXITCODE
+# explicitly where it matters.
 $ErrorActionPreference = 'Continue'
 
-$branch = 'feat/factory-reset-jf10.11-fixes'
-$title  = 'Factory reset pipeline + JF 10.11 compat + docs cleanup'
+$branch = 'feat/diagnose-localhost-cleanup'
+$title  = 'diagnose.py + localhost-default + repo cleanup'
 
 if (-not (Test-Path 'full_setup.py') -or -not (Test-Path 'tools')) {
     Write-Host 'Run this from the stationmaster project root.' -ForegroundColor Red
@@ -31,10 +31,10 @@ if ($LASTEXITCODE -eq 0 -and $envTracked) {
 }
 $global:LASTEXITCODE = 0
 
-Write-Host '==> 2. Stage changes'
-git add .gitignore .env.example README.md CHANGELOG.md STEPS.md `
+Write-Host '==> 2. Stage changes (including moves into archive/)'
+git add -A .gitignore .env.example README.md CHANGELOG.md STEPS.md `
         bootstrap.py full_setup.py `
-        tools/ docs/ push_pr.ps1
+        tools/ archive/ docs/ push_pr.ps1
 
 Write-Host '==> 3. Status'
 git status --short
@@ -47,90 +47,79 @@ if (-not $existing) {
     git checkout $branch
 }
 
-# Commit message body (no backticks, no em-dashes, plain ASCII)
 $msgBody = @'
-Factory reset pipeline + JF 10.11 compat + docs cleanup
+diagnose.py + localhost-default + repo cleanup
 
-End-to-end recovery tooling and Jellyfin 10.11 compatibility hardening.
-Builds on the prior library-reorg work; adds a one-command path from a
-half-broken state back to a fully working ETV + JF Live TV stack.
+Single-command diagnostics, defaults that survive DHCP rotation, and
+a tidier repo layout. Final pass to make the project genuinely
+"clone, run one command, done".
 
-New tools:
-- tools/factory_reset.py: 10-stage clean-slate rebuild. Preflight checks
-  FFmpeg + NAS + JF. Wipes ETV DB, briefly starts ETV to create empty
-  schema, injects Library + LibraryPath rows pointing at the NAS,
-  wipes JF Live TV state, restarts ETV, auto-triggers library scans
-  via /api/local-libraries/{id}/scan, heartbeats every 10s with
-  per-library item counts + live log tail, builds channels, runs
-  direct stream byte-count test, wires JF tuner + XMLTV provider,
-  triggers Refresh Channels + Refresh Guide tasks, verifies counts.
-  Hard fail at any stage; no silent partial successes.
+New tools/diagnose.py:
+- Comprehensive health check across 9 layers: ENV, NAS, FFMPEG, ETV
+  process + API, ETV DB state (libraries/media/channels/playouts),
+  JF API, JF tuner+provider config, direct stream byte test, EPG.
+- Each failure prints a specific 'try:' fix command (the exact
+  shell line to run).
+- Fail-soft: keeps going past each failure so one missing layer
+  doesn't hide problems in downstream layers.
+- --json for machine-readable output, --fix for safe automatic
+  remediations (mount NAS, start ETV).
+- Designed as THE first thing to run when "something is broken".
 
-- tools/cleanup_docs.py: per-folder sidecar cleanup. Tucks PDFs/JPGs/
-  PNGs into ./_docs/, promotes <foldername>.jpg / Cover.jpg /
-  <videostem>.jpg to poster.jpg (canonical JF/ETV poster name),
-  deletes Thumbs.db/.DS_Store/desktop.ini. Reads media roots straight
-  from ETVs LibraryPath table so it stays in sync with what ETV is
-  scanning. --collapse-doc-only merges 100%-non-video sibling folders
-  into the parents _docs/. Uses os.scandir for SMB performance
-  (~20-30 dirs/sec vs unusable with pathlib.iterdir).
+full_setup.py + factory_reset.py: localhost defaults
+- JF tuner + XMLTV provider URLs now default to http://localhost:8409
+  instead of LAN IP. JF and ETV run on the same machine in this stack,
+  so localhost insulates the setup from DHCP rotations (the #1 cause
+  of "Live TV broke after a reboot" we hit during development).
+- New env var JF_ETV_URL overrides this for split-machine setups.
+- JF_TUNER_COUNT defaults to 4 (was 1). Prevents the
+  "M3U simultaneous stream limit has been reached" error when a
+  client disconnects without releasing its slot.
+- _is_etv_tuner / _is_etv_guide signature matchers are host-agnostic
+  (match by /iptv/channels.m3u and /iptv/xmltv.xml path tails) so
+  dedup works regardless of LAN IP variations.
 
-- tools/jf_cleanup_dups.py: prune duplicate ETV tuners + XMLTV
-  listing providers from Jellyfin. Reads from
-  /System/Configuration/livetv (the correct endpoint for JF 10.11;
-  /LiveTv/Info no longer returns configured entries).
+bootstrap.py: true one-command setup
+- Auto-creates .env from .env.example on first run if it doesn't
+  exist, prompts for NAS_UNC_PATH (writes back), and continues.
+- Combined with the existing auto-generated JELLYFIN_ADMIN_PASS,
+  a fresh-cloned repo now goes from `python bootstrap.py` to a
+  fully-working stack with zero manual file edits.
 
-- tools/fix_playout_crash.py: recover ETV from a UNIQUE constraint
-  failed: ScheduleItemsEnumeratorState.PlayoutAnchorPlayoutId
-  crash loop after orphan cleanup. Deletes Playouts pointing at
-  empty Collections, clears stale enumerator state, force-rescans.
+JF API path corrections:
+- All tuner/provider DELETE operations now use the modern JF 10.10+
+  query-parameter pattern (?id={id}) with fallback to path-style
+  for older builds. Affects full_setup.py, factory_reset.py,
+  jf_cleanup_dups.py.
+- Tuner/provider DISCOVERY reads from /System/Configuration/livetv
+  (not /LiveTv/Info, which 10.11 no longer populates with config
+  entries). Affects full_setup.py, jf_cleanup_dups.py, diagnose.py.
 
-full_setup.py changes:
-- Path-segment bucketing in discover_media() so Asylum V1 channel
-  (whose files dont contain v1 in the filename) picks up media by
-  parent folder name.
-- Modern JF 10.10+ XMLTV provider body shape (Path field +
-  ?validateLogin=false&validateListings=false&pw= query params),
-  with fallback to legacy Url-field body on 404.
-- JF 10.11 compat: read existing TunerHosts + ListingProviders from
-  /System/Configuration/livetv (not /LiveTv/Info, which 10.11 no
-  longer populates with config data).
-- Auto-prune duplicate ETV-pointing tuners/providers on every run,
-  identified by /iptv/channels.m3u or /iptv/xmltv.xml in the URL
-  (host-agnostic so LAN IP rotations dont produce dupes).
-- DELETE endpoint pattern: tries ?id={id} query param first
-  (JF 10.10+), falls back to /{id} path segment on 404.
-- Sequential channel renumbering after every build (fixes the
-  off-by-one EPG-vs-channel-header symptom from gap-numbered
-  channels in JFs internal index).
-- _trigger_jf_refresh() invokes JFs Refresh Channels + Refresh Guide
-  scheduled tasks after wiring, so cached EPG-to-channel mappings
-  get rebuilt.
-- Summary line now reports both touched-this-run and total-in-DB
-  channel counts, so runs without --auto-shows-min flags dont
-  appear to have built only 18 channels when 100+ exist.
+Repo cleanup:
+- archive/ folder created with README explaining what's in it.
+- Moved one-off / superseded scripts out of tools/:
+    cleanup_standup_folders.py  (one-off rename, fix now in reorg_standup.py)
+    migrate_libraries_to_unc.py  (one-off migration)
+    install_ersatztv_service.ps1 + uninstall + .xml  (alternative install
+        path not supported in this stack)
+- tools/ now contains only the actively-maintained tooling.
 
-tools/full_cleanup.py:
-- Renumbered to 7 stages, added cleanup_docs as Stage 3 between
-  reorg-standup and empty-folder cleanup.
+README rewrite:
+- Single-command "Quick start (fresh clone)" up top is the canonical entry.
+- Diagnose-first troubleshooting section: paste diagnose.py output, get a
+  ranked list of 'try:' commands.
+- "Day-2 operations" table maps every recurring situation to one command.
+- Self-healing section explains the logon-task path.
+- Schedule + EPG data-flow section preserved for reference.
+- Tested-version pin (JF 10.11.8, ETV v26.5.1 legacy) prominent at the top.
 
-README.md:
-- New "Tested versions" section pinning JF 10.11.8 and ETV
-  v26.5.1 (legacy) with download links and rationale for the
-  legacy fork.
-- New "How the schedule and EPG actually work" section documenting
-  Channel -> Schedule -> Collection -> Playout data flow,
-  M3U + XMLTV linkage via channel id, and the diagnostic order for
-  guide mismatch bugs.
-- New troubleshooting entries: duplicate JF tuners/providers,
-  ScheduleItemsEnumeratorState crash loop recovery.
-- Updated XMLTV 404 entry: already-fixed-in-this-repo with manual
-  fallback documented.
-- Updated repo layout, tools catalog, quick start to reflect new
-  tooling.
+PR contents address every major friction point we hit during development:
+LAN IP rotation, simultaneous stream limit, EPG mismatch from gap-numbered
+channels, JF cached zombie channels, missing libraries after a bad reset,
+silent scan stalls, dup tuners, DELETE-endpoint version drift, and the
+"where do I even start looking" problem when something breaks.
 '@
 
-# Write the message to a temp file so we don't fight PowerShell quoting
 $msgFile = New-TemporaryFile
 Set-Content -Path $msgFile.FullName -Value $msgBody -Encoding UTF8
 
@@ -154,16 +143,10 @@ Write-Host ''
 Write-Host '==> 6. Open PR'
 $ghAvailable = Get-Command gh -ErrorAction SilentlyContinue
 if ($ghAvailable) {
-    # Build a one-shot PR body that pulls from this commit's message
-    gh pr create --title $title --base main --head $branch --body-file $PSCommandPath 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        # Fallback: use commit messages as body
-        gh pr create --title $title --base main --head $branch --fill
-    }
+    gh pr create --title $title --base main --head $branch --fill
     Write-Host ''
     Write-Host 'PR created. View with: gh pr view --web' -ForegroundColor Green
 } else {
-    # Discover the origin URL so we don't hardcode the org/repo
     $origin = git config --get remote.origin.url
     $repoPath = $origin -replace '^.*github\.com[:/](.+?)(\.git)?$', '$1'
     $url = "https://github.com/$repoPath/pull/new/$branch"

@@ -43,6 +43,10 @@ python tools\full_cleanup.py --skip-fitness --skip-standup --skip-cleanup
 | [`delete_channels.py`](./delete_channels.py) | A `CHANNEL_DEFS` entry was renamed or retired. Removes the stale Channel row and its Playout / PlayoutItem dependents. |
 | [`create_media_user.py`](./create_media_user.py) | Provision (or re-apply policy on) a Jellyfin view-only "media" account that can play everything and watch Live TV but can't delete content. |
 | [`install_nas_remount_task.ps1`](./install_nas_remount_task.ps1) | The NAS drive (Z:) disconnects after reboot. Installs a Windows scheduled task that retries the mount at every logon. **Run from an elevated PowerShell.** |
+| [`migrate_libraries_to_unc.py`](./migrate_libraries_to_unc.py) | Rewrite ErsatzTV `LibraryPath` rows from `Z:\...` to `\\wdmycloud\Public\...`. Prereq for running ETV as a Windows service (services don't see mapped drives). Dry-run by default, snapshots the DB before writing. |
+| [`install_ersatztv_service.ps1`](./install_ersatztv_service.ps1) | Wrap ErsatzTV in a Windows service via WinSW so it autostarts on boot. Prompts for the service account password (defaults to current user). See STEPS.md §13. **Run from an elevated PowerShell.** |
+| [`uninstall_ersatztv_service.ps1`](./uninstall_ersatztv_service.ps1) | Reverse `install_ersatztv_service.ps1`. Leaves `ErsatzTV.exe` and its data untouched — only removes the service wrapping. **Run from an elevated PowerShell.** |
+| [`ersatztv-service.xml`](./ersatztv-service.xml) | WinSW service descriptor consumed by `install_ersatztv_service.ps1`. Edit and reinstall to change service behavior (delayed-start, logon account, restart policy, log rotation, FFmpeg priority). |
 
 ## Common workflows
 
@@ -88,3 +92,16 @@ python tools\create_media_user.py
 # From an elevated PowerShell, one-time install:
 powershell -ExecutionPolicy Bypass -File tools\install_nas_remount_task.ps1
 ```
+
+### "I want ErsatzTV to autostart on boot"
+
+```powershell
+# 1. Migrate LibraryPaths off Z: so the service can find media without the drive map.
+python tools\migrate_libraries_to_unc.py            # dry-run
+python tools\migrate_libraries_to_unc.py --commit   # apply
+
+# 2. Install the service (elevated PowerShell). Prompts for your password.
+powershell -ExecutionPolicy Bypass -File tools\install_ersatztv_service.ps1
+```
+
+See STEPS.md §13 for the full walkthrough, verification, and trade-offs.

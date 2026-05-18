@@ -93,8 +93,15 @@ ERSATZTV_LAN_IP    = os.environ.get("ERSATZTV_LAN_IP", _detect_lan_ip())
 ERSATZTV_LAN_PORT  = os.environ.get("ERSATZTV_LAN_PORT", "8409")
 ERSATZTV_LAN       = os.environ.get(
     "ERSATZTV_LAN", f"http://{ERSATZTV_LAN_IP}:{ERSATZTV_LAN_PORT}")
-M3U_URL            = f"{ERSATZTV_LAN}/iptv/channels.m3u"
-XMLTV_URL          = f"{ERSATZTV_LAN}/iptv/xmltv.xml"
+
+# URLs registered in Jellyfin. We default to localhost (loopback) since JF
+# is on the same machine as ETV in this stack -- this insulates the setup
+# from LAN IP rotations (DHCP lease changes). Override with JF_ETV_URL in
+# .env if you ever split JF and ETV across different machines.
+_JF_ETV_URL        = os.environ.get(
+    "JF_ETV_URL", f"http://localhost:{ERSATZTV_LAN_PORT}")
+M3U_URL            = f"{_JF_ETV_URL}/iptv/channels.m3u"
+XMLTV_URL          = f"{_JF_ETV_URL}/iptv/xmltv.xml"
 
 FFMPEG_PROFILE_ID  = int(os.environ.get("FFMPEG_PROFILE_ID", "1"))
 # ErsatzTV PlayoutScheduleKind enum: 0=None, 1=Classic, 2=Block, 3=Yaml, 4=ExternalJson
@@ -1500,7 +1507,11 @@ def configure_jellyfin(username: str, password: str) -> None:
         r = jf_call("POST", "/LiveTv/TunerHosts", token, json={
             "Type": "m3u",
             "Url": M3U_URL,
-            "TunerCount": 1,
+            # Default 4 simultaneous streams: client + Apple TV + spare for
+            # transcode restarts. TunerCount=1 hits "M3U simultaneous stream
+            # limit has been reached" any time a previous session doesn't
+            # release its slot cleanly. Override via JF_TUNER_COUNT in .env.
+            "TunerCount": int(os.environ.get("JF_TUNER_COUNT", "4")),
             "AllowHWTranscoding": False,
         })
         if r is not None:
